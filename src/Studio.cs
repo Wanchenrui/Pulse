@@ -284,6 +284,7 @@ static partial class Studio
         }
         if (line == "version") return UpdateService.Get();
         if (line == "checkupdate") return UpdateService.Check();
+        if (line == "cancelupdate") return UpdateService.Cancel();
         if (line.StartsWith("upgrade ", StringComparison.Ordinal))
         {
             // Never install a different version from the one in the confirmation.

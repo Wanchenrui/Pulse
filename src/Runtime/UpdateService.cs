@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Net;
 using System.Text;
 using System.Text.Json;
 
@@ -13,6 +12,7 @@ internal static class UpdateService
     static readonly Version Installed=Version.Parse(Current);
     static readonly object Gate=new();
     static UpdateManifest available;
+    static string archiveEndpoint;
     static string state="idle",message="";
     static string LastUpdate()
     {
@@ -25,6 +25,7 @@ internal static class UpdateService
         return "检查更新时才会连接 GitHub";
     }
     static int progress;
+    static CancellationTokenSource downloading;
     static bool CanCheck=>App.HudOnly&&App.Link!=null&&!App.Ending&&
 #if PULSE_UPDATE_TEST
         App.Testing&&App.Offscreen&&!App.Soak;
@@ -66,6 +67,7 @@ internal static class UpdateService
         {
             if(Busy||!CanCheck)return Get();
             available=null;
+            archiveEndpoint=null;
             Status("checking","正在检查正式版");
             _=Task.Run(CheckWorker);
             return Get();
@@ -78,7 +80,21 @@ internal static class UpdateService
             var item=available;
             if(!CanInstall||state!="available"||item==null||item.Version<=Installed||item.Version.ToString()!=expectedVersion)return Get();
             Status("downloading","正在下载已签名的正式版");
-            _=Task.Run(()=>InstallWorker(item));
+            var operation=downloading=new CancellationTokenSource();
+            _=Task.Run(()=>InstallWorker(item,operation));
+            return Get();
+        }
+    }
+
+    public static string Cancel()
+    {
+        lock(Gate)
+        {
+            if(state=="downloading"&&downloading!=null)
+            {
+                message="正在取消下载";
+                downloading.Cancel();
+            }
             return Get();
         }
     }
@@ -97,7 +113,7 @@ internal static class UpdateService
             for(int i=0;i<200&&App.TickCount<4;i++)Thread.Sleep(100);
             if(!CanInstall){File.WriteAllText(log,Get());return;}
             Check();
-            for(int i=0;i<800;i++)
+            for(int i=0;i<37500;i++)
             {
                 using var result=JsonDocument.Parse(Get());
                 string phase=result.RootElement.GetProperty("state").GetString();
@@ -119,6 +135,7 @@ internal static class UpdateService
         // Avoid exposing redirected GitHub asset URLs or local paths in the Studio.
         string detail=ex switch{
             OperationCanceledException or TimeoutException=>"连接或准备超时，请稍后重试",
+            EndOfStreamException=>"下载多次中断，请检查网络后重试",
             HttpRequestException=>"未能连接 GitHub，请检查网络后重试",
             UnauthorizedAccessException=>"安装目录不可写，请将 Pulse 放到可写的本地文件夹",
             InvalidDataException e when e.Message.Length<120=>e.Message,
@@ -127,15 +144,54 @@ internal static class UpdateService
         };
         Status("error",detail);
     }
+    static bool NetworkFailure(Exception ex)=>ex is HttpRequestException or OperationCanceledException or IOException;
+
+    static UpdateManifest CheckFeed(out string endpoint)
+    {
+        const string direct=UpdateManifest.Releases+"/latest/download/"+UpdateManifest.FeedName;
+#if PULSE_UPDATE_TEST
+        if(!(App.Testing&&App.Offscreen&&File.Exists(Path.Combine(App.Data,"fixture",UpdateManifest.FeedName))))
+#endif
+        {
+            try
+            {
+                var catalog=ReleaseCatalog.Parse(Fetch(ReleaseCatalog.Latest,ReleaseCatalog.Limit,false));
+                var item=UpdateManifest.Parse(Fetch(catalog.FeedEndpoint,UpdateManifest.MaxManifest,false));
+                catalog.Match(item);
+                endpoint=catalog.ArchiveEndpoint;
+                return item;
+            }
+            catch(Exception ex) when(NetworkFailure(ex))
+            {
+                // The unauthenticated catalog can be unavailable or rate-limited.
+                // Keep the same repository and signature checks on the direct path.
+            }
+        }
+        var result=UpdateManifest.Parse(Fetch(direct,UpdateManifest.MaxManifest,false));
+        endpoint=result.Download;
+        return result;
+    }
+
+    static byte[] Download(UpdateManifest item,CancellationToken token)
+    {
+        string endpoint=archiveEndpoint??item.Download;
+        try{return Fetch(endpoint,item.Size,true,token);}
+        catch(HttpRequestException ex) when(!token.IsCancellationRequested&&endpoint!=item.Download&&
+            ex.StatusCode is System.Net.HttpStatusCode.Forbidden or System.Net.HttpStatusCode.TooManyRequests)
+        {
+            return Fetch(item.Download,item.Size,true,token);
+        }
+    }
+
     static void CheckWorker()
     {
         try
         {
-            var data=Fetch(UpdateManifest.Releases+"/latest/download/"+UpdateManifest.FeedName,UpdateManifest.MaxManifest,false);
-            var item=UpdateManifest.Parse(data);
+            var item=CheckFeed(out string endpoint);
             lock(Gate)
             {
                 available=item;
+                archiveEndpoint=endpoint;
                 if(item.Version>Installed)Status("available","发现正式版 "+item.Version+"，清单签名已验证");
                 else if(item.Version==Installed)Status("current","已是最新正式版，清单签名已验证");
                 else Status("current","本机版本较新，已保留当前版本");
@@ -143,60 +199,56 @@ internal static class UpdateService
         }
         catch(Exception ex){Failed(ex);}
     }
-    static void InstallWorker(UpdateManifest item)
+    static void InstallWorker(UpdateManifest item,CancellationTokenSource operation)
     {
         try
         {
-            var bytes=Fetch(item.Download,item.Size,true);
+            var bytes=Download(item,operation.Token);
             item.CheckArchive(bytes);
-            if(!CanInstall)return;
-            Status("installing","签名和文件校验通过，正在准备回退副本",100);
+            lock(Gate)
+            {
+                // A cancellation acknowledged while downloading always wins,
+                // even between the final byte and the start of the transaction.
+                operation.Token.ThrowIfCancellationRequested();
+                if(!CanInstall){Status("error","监控状态已变化，已停止升级");return;}
+                Status("installing","签名和文件校验通过，正在准备回退副本",100);
+            }
             UpdateInstaller.Start(item,bytes);
         }
-        catch(Exception ex){Failed(ex);}
+        catch(Exception ex)
+        {
+            lock(Gate)
+            {
+                if(operation.IsCancellationRequested)Status("available","已取消下载，当前版本未更改");
+                else Failed(ex);
+            }
+        }
+        finally
+        {
+            lock(Gate)
+            {
+                if(ReferenceEquals(downloading,operation))downloading=null;
+                operation.Dispose();
+            }
+        }
     }
 
-    static byte[] Fetch(string url,int limit,bool archive)
+    static byte[] Fetch(string url,int limit,bool archive,CancellationToken token=default)
     {
 #if PULSE_UPDATE_TEST
         if(App.Testing&&App.Offscreen&&File.Exists(Path.Combine(App.Data,"fixture",UpdateManifest.FeedName)))
             return UpdateInstaller.Read(Path.Combine(App.Data,"fixture",Path.GetFileName(url)),limit);
 #endif
-        using var handler=new SocketsHttpHandler{AllowAutoRedirect=false,UseCookies=false,ConnectTimeout=TimeSpan.FromSeconds(12)};
-        using var client=new HttpClient(handler);
-        using var cutoff=new CancellationTokenSource(TimeSpan.FromSeconds(archive?150:35));
-        var address=new Uri(url);
-        for(int i=0;i<6;i++)
+        return ReleaseTransfer.Get(url,limit,archive,token,received=>
         {
-            if(!UpdateManifest.Allowed(address))throw new InvalidDataException("更新地址不在 GitHub 发布域名内");
-            using var request=new HttpRequestMessage(HttpMethod.Get,address);
-            request.Headers.UserAgent.ParseAdd("Pulse/"+Current);
-            using var res=client.Send(request,HttpCompletionOption.ResponseHeadersRead,cutoff.Token);
-            if(res.StatusCode is HttpStatusCode.Moved or HttpStatusCode.Found or HttpStatusCode.SeeOther or
-                HttpStatusCode.TemporaryRedirect or HttpStatusCode.PermanentRedirect)
+            int pct=(int)((long)received*99/limit);
+            lock(Gate)
             {
-                var next=res.Headers.Location??throw new InvalidDataException("GitHub 没有返回下载地址");
-                address=next.IsAbsoluteUri?next:new Uri(address,next);
-                continue;
+                if(state!="downloading"||token.IsCancellationRequested||pct<progress)return;
+                progress=pct;
+                message=$"正在下载正式版 · {received/1024} / {(limit+1023)/1024} KiB";
             }
-            if(res.StatusCode!=HttpStatusCode.OK)throw new HttpRequestException("GitHub release unavailable");
-            if(res.Content.Headers.ContentLength is long n&&(n<1||n>limit||archive&&n!=limit))
-                throw new InvalidDataException("升级文件长度异常");
-            using var stream=res.Content.ReadAsStream(cutoff.Token);
-            using var output=new MemoryStream(archive?limit:2048);
-            var buf=new byte[65536];
-            while(true)
-            {
-                int got=stream.ReadAsync(buf.AsMemory(),cutoff.Token).AsTask().GetAwaiter().GetResult();
-                if(got<=0)break;
-                if(output.Length+got>limit)throw new InvalidDataException("升级文件超过大小限制");
-                output.Write(buf,0,got);
-                if(archive)lock(Gate)progress=(int)(output.Length*99/limit);
-            }
-            if(archive&&output.Length!=limit)throw new InvalidDataException("升级文件不完整");
-            return archive?output.GetBuffer():output.ToArray();
-        }
-        throw new InvalidDataException("下载跳转次数异常");
+        });
     }
 
     // A release operator can recheck the public feed without opening another HUD.
@@ -211,7 +263,7 @@ internal static class UpdateService
             CheckWorker();
             if(args.Length==2&&available!=null)
             {
-                var archive=Fetch(available.Download,available.Size,true);
+                var archive=Download(available,CancellationToken.None);
                 available.Extract(archive,Path.Combine(root,"verified-"+Guid.NewGuid().ToString("N")));
             }
             File.WriteAllText(Path.Combine(root,"update-check.json"),Get());

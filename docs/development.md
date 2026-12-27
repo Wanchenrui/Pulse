@@ -69,3 +69,11 @@ $client = Join-Path $PWD '.build\test-client'
 客户端仅接受约定仓库、固定的正式版文件名和已签名元数据。清单格式见 [UpdateManifest.cs](../src/Runtime/UpdateManifest.cs)。签名使用 Windows CNG 管理的 ECDSA P-256 密钥、SHA-256 和 IEEE P1363 编码。签名范围为 `payload` 解码后的原始字节，内容绑定版本、文件名、大小、SHA-256 和说明。清单签名不提供 Windows Authenticode 发行者身份。首次安装仍应核对来源和摘要。
 
 官方签名私钥不随源码分发。当前发布密钥为仅签名、不可导出。更换维护环境前，需提前安排使用旧密钥签发包含新公钥的过渡版。丢失原密钥将影响旧客户端验证后续版本，届时需手动核实并安装新版。
+
+## 慢连接与取消
+
+4.0.1 起，用户检查版本时先读取当前仓库的[公开正式版元数据](https://docs.github.com/en/rest/releases/releases#get-the-latest-release)，按固定仓库和数字附件编号请求[发布附件](https://docs.github.com/en/rest/releases/assets#get-a-release-asset)。远端说明和 URL 字段不会选择安装路径或命令。若公共接口连接失败或限流，检查会回到同一仓库的正式版链接。签名或清单内容不符合要求时停止。
+
+支持 HTTP Range 的服务器使用 128 KiB 分段，最多并行三个请求。在同一次操作中，未完成的分段从短缺字节继续，断开后等待退避重试。首次响应直接返回完整文件时，按清单大小收取。收到错误的分段偏移、总大小或无法接受的重定向时停止。所有分段在内存中组装，进入安装前校验完整包。取消在下载阶段生效。开始切换后由安装助手负责完成或回退。
+
+[下载回归](../tests/win11/ReleaseChecks.cs)使用可控响应验证状态码、乱序、截断续传、偏移、取消和来源。真实公网测试会受到所在网络和 GitHub 可用性的影响。

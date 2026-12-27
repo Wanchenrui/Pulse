@@ -192,6 +192,7 @@ document.addEventListener('click',async e=>{
     case 'resetLearning':await resetLearning(el);break;
     case 'checkUpdate':await readVersion('checkupdate');break;
     case 'installUpdate':await installUpdate();break;
+    case 'cancelUpdate':await readVersion('cancelupdate');break;
   }
 });
 
@@ -213,6 +214,7 @@ function showVersion(info){
   $('#updateMessage').classList.toggle('warn',info.state==='error');
   $('#checkUpdate').disabled=!info.enabled||busy;
   $('#installUpdate').hidden=!available;
+  $('#cancelUpdate').hidden=info.state!=='downloading';
   $('#installUpdate').disabled=!canInstall;
   $('#releaseTitle').textContent='版本说明'+(info.latest&&info.state!=='idle'?' · v'+String(info.latest).replace(/^v/,''):'');
   $('#releaseNotes').textContent=info.notes||(info.enabled?'这里只在你主动检查时访问 GitHub。':'此环境未启用在线更新。');
@@ -234,7 +236,7 @@ async function readVersion(cmd='version'){
   if(stopped||versionPending)return;
   const waitingForFirstSample=!model.tick;
   clearTimeout(versionTimer);versionPending=true;
-  $('#checkUpdate').disabled=$('#installUpdate').disabled=true;
+  $('#cancelUpdate').disabled=$('#checkUpdate').disabled=$('#installUpdate').disabled=true;
   try{showVersion(await api(cmd))}
   catch(e){
     $('#updateMessage').textContent=updateInProgress()?'更新期间连接已中断。重启后请重新打开控制台，确认版本。':e.message;
@@ -243,6 +245,7 @@ async function readVersion(cmd='version'){
     $('#installUpdate').hidden=true;
   }finally{
     versionPending=false;
+    $('#cancelUpdate').disabled=false;
     // A first sample may arrive while a pre-start response is in flight.
     if(waitingForFirstSample&&model.tick>0&&tab===4&&!document.hidden&&!updateInProgress())readVersion();
   }

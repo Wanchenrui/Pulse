@@ -332,6 +332,10 @@ assert(dir&&fs.existsSync(dir),'Pass a temporary test directory');
     await p.waitForSelector('#downloadStatus:visible');
     await p.waitForFunction(()=>document.querySelector('#progress').value>0);
     ok(commands.filter(c=>c==='upgrade').length===previousInstalls+1,'one install request and progress in simulated updater');
+    await p.click('#cancelUpdate');
+    await p.waitForFunction(()=>versionInfo.state==='available'&&!versionPending);
+    ok(await p.locator('#cancelUpdate').isHidden()&&await p.locator('#installUpdate').isEnabled(),'cancel during transfer permits an explicit retry');
+    await p.click('#installUpdate');await confirm(true);
     await p.waitForFunction(()=>versionInfo.state==='error');
     ok((await p.locator('#updateMessage').innerText()).includes('未更改'),'simulated update failure keeps current version visible');
   }

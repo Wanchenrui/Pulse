@@ -14,7 +14,7 @@
     <UseSystemResourceKeys>true</UseSystemResourceKeys>
     <EnableUnsafeBinaryFormatterSerialization>false</EnableUnsafeBinaryFormatterSerialization>
     <EventSourceSupport>false</EventSourceSupport>
-    <Version>4.0.0</Version>
+    <Version>4.0.1</Version>
     <RootNamespace>Pulse</RootNamespace>
     <AssemblyName>Pulse</AssemblyName>
     <JsonSerializerIsReflectionEnabledByDefault>false</JsonSerializerIsReflectionEnabledByDefault>

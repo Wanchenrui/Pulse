@@ -125,6 +125,7 @@ internal static partial class Regression
         Test("频率与调度","卡顿增加风险分",eq(r1,.4)&&eq(r2,.46),$"风险分 {r1:F2} → {r2:F2}");
         Test("频率与调度","无资格进程计零分",HybridJobScheduler.ComputeUtilityRisk(.8,true,.4,false)==0,"风险分 0");
         Test("频率与调度","风险分有上限",HybridJobScheduler.ComputeUtilityRisk(4,true,.5,true)==1,"风险分 1");
+        Transfers();
         return output.ToArray();
     }
 }

@@ -61,7 +61,7 @@ foreach($kind in $Cases){
     try{
         $path=if($kind -in 'archive','manifest'){"$data\test-update.json"}else{"$data\update-result.txt"}
         while(!(Test-Path -LiteralPath $path)){
-            if($start.Elapsed.TotalSeconds -gt 100 -or (Test-Path -LiteralPath "$data\test-update.json")){
+            if($start.Elapsed.TotalSeconds -gt $(if($kind -eq 'public'){3800}else{100}) -or (Test-Path -LiteralPath "$data\test-update.json")){
                 if(Test-Path -LiteralPath "$data\test-update.json"){Get-Content -LiteralPath "$data\test-update.json"}
                 Get-ChildItem -LiteralPath $install -Recurse -Filter 'update.log'|ForEach-Object {Get-Content -LiteralPath $_.FullName}
                 throw "Missing $kind result"

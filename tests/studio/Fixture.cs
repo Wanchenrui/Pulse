@@ -228,6 +228,11 @@ static class UpdateService
             "\",\"notes\":\"示例版本说明\\n<测试文本>\",\"url\":\"https://github.com/Wanchenrui/Pulse/releases\"}";
     }
     internal static string Check() { state="checking";actionAt=Environment.TickCount64;return Get(); }
+    internal static string Cancel()
+    {
+        if(state=="downloading")state="available";
+        return Get();
+    }
     internal static string Install(string expectedVersion)
     {
         if (expectedVersion != "4.1.0") throw new InvalidOperationException("Incorrect release");

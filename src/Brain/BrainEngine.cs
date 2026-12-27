@@ -511,11 +511,12 @@ internal sealed class BrainEngine : IDisposable
     private void Report(Sample s, BrainConfig config, bool dry, bool shadow, bool blocked, string request)
     {
         string mode = blocked ? "锁定" : shadow ? "只读" : dry ? "模拟" : "自动";
-        if (power.Warning || jobs.Warning || blocked) s.BrainAlert = 2;
+        if ((power.Warning && !shadow) || jobs.Warning || blocked) s.BrainAlert = 2;
         else if (rules.AlertRequested || pressure || audit.Failed || jobs.Learning.SaveFailed || jobs.Learning.Invalid || !book.Ready) s.BrainAlert = 1;
         else s.BrainAlert = 0;
         if (heat.Grade >= 2 && (s.CpuTemp >= 88 || s.Throttled || !heat.Fresh)) s.BrainAlert = Math.Max(s.BrainAlert, Math.Min(3, heat.Grade));
         if (jobs.Warning) s.BrainStatus = jobs.Pending ? "恢复待核验" : "调度保护";
+        else if (shadow && !blocked) s.BrainStatus = book.Ready ? "交接中只读" : "等待读数";
         else if (power.Warning) s.BrainStatus = "请查电源";
         else if (rules.AlertRequested) s.BrainStatus = "规则提醒";
         else if (s.Paused) s.BrainStatus = "让路暂停";
