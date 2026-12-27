@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <PublishAot>true</PublishAot>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <OptimizationPreference>Size</OptimizationPreference>
+    <IlcOptimizationPreference>Size</IlcOptimizationPreference>
+    <IlcFoldIdenticalMethodBodies>true</IlcFoldIdenticalMethodBodies>
+    <IlcGenerateStackTraceData>true</IlcGenerateStackTraceData>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <UseSystemResourceKeys>true</UseSystemResourceKeys>
+    <EnableUnsafeBinaryFormatterSerialization>false</EnableUnsafeBinaryFormatterSerialization>
+    <EventSourceSupport>false</EventSourceSupport>
+    <Version>4.0.0</Version>
+    <RootNamespace>Pulse</RootNamespace>
+    <AssemblyName>Pulse</AssemblyName>
+    <JsonSerializerIsReflectionEnabledByDefault>false</JsonSerializerIsReflectionEnabledByDefault>
+    <ApplicationIcon>Pulse.ico</ApplicationIcon>
+    <ApplicationManifest>pulse.manifest</ApplicationManifest>
+    <DefaultItemExcludes>$(DefaultItemExcludes);dist/**;data/**;restore/**;tests/**;obj/**;bin/**;.build/**</DefaultItemExcludes>
+  </PropertyGroup>
+  <ItemGroup>
+    <LinkerArg Include="/PDBALTPATH:Pulse.pdb" Condition="'$(RuntimeIdentifier)' == 'win-x64'" />
+    <EmbeddedResource Include="web/*" LogicalName="Pulse.web.%(Filename)%(Extension)" />
+    <None Update="themes/*.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <JsonSerializerIsReflectionEnabledByDefault>false</JsonSerializerIsReflectionEnabledByDefault>
+    <NoWarn>CS0649;CS0169</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="Fixture.cs;../../src/Studio.cs;../../src/Studio/*.cs;../../src/Model.cs;../../src/Catalog.cs;../../src/Brain/BrainModel.cs;../../src/Brain/RuleBook.cs;../../src/Sensors/SensorSample.cs;../../src/Core/Contracts.cs;../../src/Core/SeqLockBus.cs;../../src/Graphics/BarFrame.cs;../../src/Graphics/ThemeManifest.cs"/>
+    <EmbeddedResource Include="../../web/*" LogicalName="Pulse.web.%(Filename)%(Extension)" />
+    <None Include="../../themes/*.json" Link="themes/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

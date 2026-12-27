@@ -1,0 +1,15 @@
+{
+  "base": "#000000",
+  "rail": "#BED49E",
+  "accent": "#C1F06A",
+  "primary": "#F8FCF1",
+  "secondary": "#A7B6AA",
+  "critical": "#FF867B",
+  "opacity": 1,
+  "cut": 15,
+  "refraction": 1,
+  "stroke": 1.35,
+  "headingFont": "Microsoft YaHei UI",
+  "numberFont": "Segoe UI",
+  "unitFont": "Segoe UI"
+}

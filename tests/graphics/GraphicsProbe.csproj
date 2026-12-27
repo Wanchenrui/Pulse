@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <ApplicationManifest Condition="'$(ProbeSuite)'=='shell'">$(PulseRoot)/pulse.manifest</ApplicationManifest>
+    <TargetFramework>net8.0</TargetFramework>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <OptimizationPreference>Size</OptimizationPreference>
+    <IlcFoldIdenticalMethodBodies>true</IlcFoldIdenticalMethodBodies>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <NoWarn>$(NoWarn);CS0649</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="*.cs" />
+    <Compile Include="$(PulseRoot)/src/Graphics/*.cs" />
+    <None Include="$(PulseRoot)/themes/*.json" Link="themes/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest"/>
+  </ItemGroup>
+  <ItemGroup Condition="'$(ProbeSuite)'=='shell'">
+    <Compile Include="$(PulseRoot)/src/Shell.cs;$(PulseRoot)/src/Interaction.cs;$(PulseRoot)/src/Hud/*.cs" />
+    <Compile Include="$(PulseRoot)/src/Native.cs;$(PulseRoot)/src/Model.cs;$(PulseRoot)/src/Catalog.cs" />
+    <Compile Include="$(PulseRoot)/src/Core/Contracts.cs;$(PulseRoot)/src/Core/SeqLockBus.cs;$(PulseRoot)/src/Core/ForegroundHook.cs" />
+    <Compile Include="$(PulseRoot)/src/Sensors/SensorSample.cs;$(PulseRoot)/src/Brain/BrainModel.cs" />
+  </ItemGroup>
+</Project>

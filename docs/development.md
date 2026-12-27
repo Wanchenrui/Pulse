@@ -1,0 +1,71 @@
+# 构建、验证与发布
+
+## 本地生成
+
+在 Windows 11 x64 的交互式桌面上使用 PowerShell 7.4 或更高版本。安装 .NET 8 SDK、Visual Studio 2022 的「使用 C++ 的桌面开发」工作负载和 Windows SDK，确认 `dotnet --list-sdks` 能列出 SDK。首次还原会使用 NuGet。原生工具配置参考 [Microsoft Native AOT 部署说明](https://learn.microsoft.com/dotnet/core/deploying/native-aot/)。
+
+```powershell
+.\build.ps1
+$native = Join-Path $PWD '.build\pulse-candidate'
+$p = Start-Process "$native\Pulse.exe" -WindowStyle Hidden -ArgumentList '--test --selftest' -PassThru -Wait
+if ($p.ExitCode -ne 0) { throw "自检失败 $($p.ExitCode)" }
+Get-Content "$native\test-data\selftest.txt" -Tail 5
+```
+
+默认构建 Windows x64 NativeAOT 版本。`-Jit` 用于快速验证，`-OutDir` 可指定独立输出目录。请勿直接构建到正在运行的安装目录。离线工具包可以用 `-ToolRoot` 或 `PULSE_TOOL_ROOT` 指定，需同时提供 `dotnet`、`feed`、`packages`、`vc\Contents\VC\Tools\MSVC`、`winlib\c\um\x64` 和 `winlib\c\ucrt\x64`，具体约定见 [build.ps1](../build.ps1)。
+
+`--test --selftest` 会执行内置回归并退出，通常无需管理员权限。测试会在程序旁创建 `test-data`。请保留原安装目录和用户数据。
+
+## 分项回归
+
+在仓库根目录运行。调度与采集测试有独立项目。图形与界面测试需要可用的交互式桌面。
+
+```powershell
+.\tests\brain\run.ps1
+.\tests\sensors\run.ps1
+.\tests\graphics\Run.ps1 -Suite shell
+.\tests\graphics\Run.ps1 -Suite shell -Residency
+.\tests\graphics\Run.ps1 -Suite render
+dotnet run --project .\tests\win11\Regression.csproj -c Release
+node .\tests\win11\StudioChecks.cjs
+```
+
+- [调度回归](../tests/brain/README.md)包含真实帧间隔公式、自动撤回、温控与学习存档。可选 `-Batch` 需要满足测试目录中的温度、CPU 和辅助进程条件。它只对测试自行启动并核对过身份的进程执行操作，会产生短时 CPU 负载。
+- [采集回归](../tests/sensors/README.md)包含前后台交换链、PID 重用、桌面合成事件、共享温度数据和回环测试。`-Live -Seconds 40` 额外采集本机数据。ETW 不可用时相关项可能跳过。
+- [图形回归](../tests/graphics/README.md)使用离屏窗口。交互自测会发消息给测试窗口。时间数据受显示配置、驱动和系统负载影响。[本地视频对照](../tests/graphics/video/README.md)使用本地生成的测试片段，无法覆盖真实直播和桌面叠加层。
+- [控制台回归](../tests/studio/README.md)需要本机 Edge、Node.js 和可由 `require('playwright')` 加载的模块。`-Fixture` 不读取个人样本。`-Candidate` 使用隔离实例和真实传感器，生成的截图和日志只保留在本机。
+
+```powershell
+.\tests\integration\VerifyStudio.ps1 -Fixture -MeasureSeconds 60
+.\tests\integration\VerifyStudio.ps1 -Candidate "$native\Pulse.exe" -MeasureSeconds 60
+.\tests\integration\Soak.ps1 -Candidate "$native\Pulse.exe"
+```
+
+最后一条命令在 `.build` 创建独立副本并进行约 30 分钟的双进程离屏测试。它强制 `Lite=false`、`dryRun=true`，会观察当前桌面的活动。请避免锁屏或睡眠。退出后检查快速采样原始 P99、采样间隔、样本数量、绘图模式、日志与待恢复计数。`summary.json` 提供汇总，`soak-data/fast.csv` 和 `resources.csv` 保留明细。硬件播放保护可使绘制次数为零，渲染路径须同时看离屏交互和渲染回归。标准用户测试不保证 ETW 可用。
+
+同一会话最多运行一个 `.Test` 实例和一个 `.Soak` 实例。检测到其他同名控制程序时，自动调度会进入只读保护。建议分开进行测试和生产测量。所有测试进程正常退出后再执行下一轮升级测试。
+
+## 测试应用内升级
+
+以下命令会生成临时密钥和仅供测试的旧版客户端。每轮使用新的测试源目录。
+
+```powershell
+$dir = Join-Path $PWD ('.build\feed-' + [guid]::NewGuid().ToString('N'))
+$client = Join-Path $PWD '.build\test-client'
+.\tools\Package.ps1 -Build $native -Destination $dir -Notes '本地升级试验'
+.\build.ps1 -UpdateTest -OutDir $client
+.\tests\update\Verify.ps1 -Client $client -Package $dir
+```
+
+自动验证包括安装到新版本、启动后模拟失败并恢复、拒绝改动过的安装包、拒绝改动过的清单。成功条件包括进程身份、运行版本、备份哈希以及测试配置和保留文件未变化。测试客户端的 `3.99.0` 是测试用版本号。临时公钥、触发文件与故障注入分支只供测试客户端使用。请勿发布测试客户端或临时清单。
+
+## 正式发布
+
+1. 修改 `Pulse.csproj` 中的三段版本号。使用待发布的源码重新构建并完成上述验证。检查发布目录不含调试符号、用户配置、日志和学习数据。
+2. 维护者在已配置发行密钥的 Windows 账户中执行 `.\tools\Package.ps1 -Build $native -Destination $newFolder -Notes '版本说明' -SignRelease`。`$newFolder` 必须指向未使用的新目录。脚本检查版本、原生程序、自检结果和签名公钥的一致性，再签名清单。普通构建和本地测试不需要该密钥。
+3. 将通过校验的 `Pulse-vX.Y.Z-win-x64.zip`、`Pulse-update.json`、`SHA256SUMS.txt` 上传至同一提交对应的 GitHub Release 草稿。核对附件名称和摘要，选择正式版与最新发布，标签为 `vX.Y.Z`。发布后保持该版本附件不变。如有修正请发布更高版本。
+4. 从独立目录运行 `Pulse.exe --check-update --verify-download`。检查 `test-data/update-check.json` 与 `verified-*` 下的解包内容。此命令只检查和解包，不切换实例。再运行 `.\tests\update\Verify.ps1 -Client $client -Cases public`，验证真实公开端点到隔离安装的整个链路。
+
+客户端仅接受约定仓库、固定的正式版文件名和已签名元数据。清单格式见 [UpdateManifest.cs](../src/Runtime/UpdateManifest.cs)。签名使用 Windows CNG 管理的 ECDSA P-256 密钥、SHA-256 和 IEEE P1363 编码。签名范围为 `payload` 解码后的原始字节，内容绑定版本、文件名、大小、SHA-256 和说明。清单签名不提供 Windows Authenticode 发行者身份。首次安装仍应核对来源和摘要。
+
+官方签名私钥不随源码分发。当前发布密钥为仅签名、不可导出。更换维护环境前，需提前安排使用旧密钥签发包含新公钥的过渡版。丢失原密钥将影响旧客户端验证后续版本，届时需手动核实并安装新版。

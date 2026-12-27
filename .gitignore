@@ -1,0 +1,35 @@
+# Local build and diagnostics
+.build/
+dist/
+bin/
+obj/
+.vs/
+*.user
+*.suo
+*.pdb
+*.binlog
+node_modules/
+*.zip
+release.sha256
+
+# Never submit per-user telemetry, identities, crash dumps or test output.
+data/
+test-data/
+soak-data/
+.pulse-update/
+restore/
+evidence/
+*.log
+*.jsonl
+*.csv
+*.dmp
+*.wal
+*.etl
+*.pfx
+*.pem
+*.key
+*.der
+*.bak
+*.tmp
+.env
+.env.*

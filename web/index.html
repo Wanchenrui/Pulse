@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="obsidian-glass">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="dark light">
+<title>Pulse 4 · 性能控制台</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Crect width='40' height='40' rx='11' fill='%230e1927'/%3E%3Cpath d='M4 21h7l5-13 7 24 5-15 3 4h5' fill='none' stroke='%2351e1bc' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/studio.css">
+<script src="/studio.js" defer></script>
+<script src="/charts.js" defer></script>
+<script src="/workshop.js" defer></script>
+<script src="/controls.js" defer></script>
+</head>
+<body>
+<header><div class="header-wrap">
+  <div class="brand"><svg width="35" height="35" viewBox="0 0 40 40" aria-hidden="true"><rect width="40" height="40" rx="12" fill="currentColor" opacity=".12"/><path d="M4 21h7l5-13 7 24 5-15 3 4h5" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/></svg>Pulse <span>4</span></div>
+  <nav aria-label="控制台">
+    <button data-tab="0" class="active" aria-current="page"><i data-icon="scope"></i>实时诊断</button>
+    <button data-tab="1"><i data-icon="hud"></i>悬浮条</button>
+    <button data-tab="2"><i data-icon="sliders"></i>调度设置</button>
+    <button data-tab="3"><i data-icon="history"></i>决策记录</button>
+    <button data-tab="4"><i data-icon="box"></i>版本更新</button>
+  </nav>
+  <div class="status"><span class="lamp"></span><span id="state" role="status">连接中</span></div>
+  <div class="save-actions">
+    <button id="discard" title="放弃未应用的修改" hidden><i data-icon="undo"></i>撤销</button>
+    <button class="primary" id="save" disabled>已同步</button>
+  </div>
+</div></header>
+<div id="error" role="alert" hidden><span></span><button id="retry">重新连接</button></div>
+<div id="conflict" role="alert" hidden><span>托盘或其他窗口刚刚修改了配置。已保留这里的草稿。</span><button id="merge">合并修改</button><button id="reload">放弃草稿并载入</button></div>
+<main inert>
+<section id="live">
+  <div class="heading">
+    <div class="title"><h1>实时诊断</h1><span id="scene" class="badge"></span><span id="profileName" class="small"></span></div>
+    <div class="actions">
+      <button id="lastgame" title="查看最近一次前台游戏的帧时间与硬件负载"><i data-icon="game"></i>游戏回放</button>
+      <button id="saveChart" title="导出图表与选中读数为 PNG"><i data-icon="download"></i>导出图表</button>
+      <button id="pause" class="accent"><i data-icon="pause"></i>暂停查看</button>
+    </div>
+  </div>
+  <div id="health" class="notice" hidden></div>
+  <div class="overview">
+    <div class="panel trend">
+      <div class="row">
+        <div class="segment" id="groups" aria-label="趋势分类"></div>
+        <select id="scale" aria-label="时间范围"><option value="fast">5 分钟 · 1 秒</option><option value="slow">25 分钟 · 5 秒</option></select>
+      </div>
+      <div class="plot">
+        <div id="tracks"></div>
+        <div id="scope">
+          <canvas id="chart" tabindex="0" aria-label="各行独立纵轴。单击选点，方向键移动，Esc 返回实时"></canvas>
+          <canvas id="cursor" aria-hidden="true"></canvas>
+          <div id="tip" hidden></div>
+        </div>
+      </div>
+      <div class="plot-footer"><span id="caption"></span><time id="timestamp"></time></div>
+      <div id="axis" class="small"></div>
+    </div>
+    <aside class="panel decision">
+      <div class="row"><h2><i data-icon="brain"></i>智能调度</h2><button class="plain" data-open="3">看记录<i data-icon="arrow"></i></button></div>
+      <div id="analysis">
+        <div class="row"><strong id="intent">正在读取</strong><span id="authority" class="badge"></span></div>
+        <p id="why"></p>
+      </div>
+      <div id="cores" aria-label="逻辑处理器当前负载"></div>
+      <div id="aetherStrip"></div>
+      <div id="learning"><div class="row"><b id="stage">学习进度</b><span id="learnedCount" class="small"></span></div><p id="outcome"></p><p id="target"></p>
+        <div id="playback" hidden>
+          <div class="row"><b>播放活动 · 实时</b><span id="mediaPid" class="small"></span></div>
+          <p id="playEvidence"></p><p id="audioStats" class="small"></p>
+        </div>
+      </div>
+      <div class="response">
+        <button id="report" data-report title="撤回让路，暂停 30 分钟，并记录反馈"><i data-icon="pulse"></i>刚才卡了</button>
+        <button id="protect" data-protect disabled title="当前没有可豁免的调度对象"><i data-icon="shield"></i>豁免目标</button>
+      </div>
+    </aside>
+  </div>
+  <div id="archiveNote" class="panel" hidden></div>
+  <div class="columns">
+    <div class="panel detail-panel">
+      <div class="row"><h2 id="detailTitle">当前指标明细</h2><select aria-label="指标分类" id="domain"></select></div>
+      <div id="detail"></div><div id="hist" hidden></div>
+    </div>
+    <div class="panel event-panel">
+      <div class="row"><h2><i data-icon="activity"></i>系统事件</h2><span class="small">近 7 天 · 最多 64 条</span></div>
+      <div class="events" id="events"></div>
+    </div>
+  </div>
+  <div class="foot" id="foot"></div>
+</section>
+
+<section hidden id="workshop">
+  <div class="heading">
+    <div class="title"><h1>悬浮条</h1><span class="small" id="layoutStatus"></span></div>
+    <div class="segment" id="profiles" aria-label="布局"></div>
+  </div>
+  <div class="panel designer">
+    <div class="row">
+      <div id="themes" aria-label="主题"></div>
+      <div class="actions">
+        <button id="useProfile"><i data-icon="pin"></i>固定使用此布局</button>
+        <button id="savePreview"><i data-icon="download"></i>导出预览</button>
+      </div>
+    </div>
+    <div class="preview-stage">
+      <div class="row"><span>矢量预览</span><span id="width"></span></div>
+      <div id="capsule"></div>
+      <div id="preview" role="group" aria-label="展开预览，可拖动组件排序"></div>
+      <div id="hint">点击组件编辑，拖动可调整顺序</div>
+    </div>
+    <div class="form" id="materials"></div>
+  </div>
+  <div class="columns">
+    <div class="panel">
+      <div class="row"><h2>组件编排 <span id="slotCount" class="small"></span></h2><button id="add"><i data-icon="plus"></i>添加组件</button></div>
+      <div id="slots"></div>
+    </div>
+    <div class="settings-stack">
+      <div class="panel"><h2>布局与交互</h2><div id="layout"></div></div>
+      <div class="panel"><h2>网络探测</h2><div id="probes"></div></div>
+    </div>
+  </div>
+</section>
+
+<section hidden id="rules">
+  <div class="heading"><div class="title"><h1>调度设置</h1><span id="policyMode" class="badge"></span></div>
+    <button id="newRule"><i data-icon="plus"></i>添加自定义规则</button></div>
+  <div id="policy"></div>
+  <div class="section-title"><h2>自定义规则</h2><span class="small">新规则默认仅模拟</span></div>
+  <div id="flows"></div>
+  <div class="section-title"><h2>温控保护</h2><span class="small">温度源失联时只观察</span></div>
+  <div id="stages" class="panel"></div>
+  <div class="section-title"><h2>本机学习记录</h2></div>
+  <div class="panel row reset">
+    <div><b>从头积累调度经验</b>
+      <p class="text">清除自动学习的模型、性能基线和收益记录，保留你的设置、豁免名单、安全限制和恢复记录。此操作无法撤销。</p></div>
+    <button id="resetLearning">重置学习记录</button>
+  </div>
+</section>
+
+<section hidden id="audit">
+  <div class="heading">
+    <div class="title"><h1>决策记录</h1><span class="small" id="auditSummary"></span></div>
+    <div class="actions"><button id="undo">撤销让路并暂停 30 分钟</button><button id="refresh"><i data-icon="refresh"></i>刷新</button></div>
+  </div>
+  <div class="panel log-summary"><div id="reason"></div><div class="actions">
+    <button data-report><i data-icon="pulse"></i>刚才卡了</button>
+    <button data-protect disabled><i data-icon="shield"></i>豁免目标</button>
+  </div></div>
+  <div class="panel" id="log"></div>
+</section>
+
+<section hidden id="updates">
+  <div class="heading"><div class="title"><h1>版本更新</h1><span class="small">通过 GitHub Releases 检查新版本</span></div></div>
+  <div class="panel release">
+    <div class="release-mark"><i data-icon="pulse"></i></div>
+    <div>
+      <div class="title"><h2>Pulse</h2><span id="currentVersion" class="badge">读取版本中</span></div>
+      <p id="updateMessage" role="status"></p>
+    </div>
+    <div class="actions">
+      <button id="checkUpdate"><i data-icon="refresh"></i>检查更新</button>
+      <button id="installUpdate" class="primary" hidden><i data-icon="download"></i>更新并重启</button>
+    </div>
+    <div id="downloadStatus" hidden><progress id="progress" max="100"></progress><span></span></div>
+  </div>
+  <div class="panel changes">
+    <div class="row"><h2 id="releaseTitle">版本说明</h2>
+      <a id="releaseLink" target="_blank" rel="noopener noreferrer" hidden>在 GitHub 查看<i data-icon="external"></i></a>
+    </div>
+    <div id="releaseNotes" class="text"></div>
+  </div>
+</section>
+</main>
+
+<div id="toast" role="status" hidden></div>
+<dialog id="confirm">
+  <h2 id="title">确认修改</h2><p id="prompt"></p>
+  <form method="dialog"><button value="cancel" autofocus>取消</button><button class="primary" value="yes">确认应用</button></form>
+</dialog>
+</body>
+</html>
