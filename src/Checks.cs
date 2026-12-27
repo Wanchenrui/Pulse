@@ -84,6 +84,9 @@ static class Checks
         Check(none.Contains("播放 缺测，前台 缺测")&&none.Contains("音频中断增加 缺测")&&
             !none.Contains(s.TopCpu)&&!none.Contains(s.Problem),"feedback omits identities and never borrows inactive presenters");
         Check(history.Describe(10200).Length==0,"feedback context coalesces repeated hotkeys");
+        var blank=history.Clip(10100);
+        Check(blank?.Points is [{Length:11}]&&blank.Points[0][1]==-1&&blank.Points[0][2]==-1&&
+            blank.Points[0][7]==-1&&blank.Points[0][8]==-1&&blank.Points[0][9]==0,"feedback timeline preserves missing signals");
         for(int i=0;i<30;i++)
         {
             s.Time=11000+i*1000;
@@ -94,17 +97,29 @@ static class Checks
             history.Observe(s,s.Time,new(){ObservedSample=s.Time-1000,Overlay="avoiding",Draws=9});
         }
         string full=Read(40100);
+        var replay=history.Clip(40100);
+        var text=JsonSerializer.Serialize(new DecisionTrace{Rule="USER_CONTEXT",Replay=replay},Json.Default.DecisionTrace);
+        var restored=JsonSerializer.Deserialize(text,Json.Default.DecisionTrace).Replay;
+        Check(restored is { Version:1, Points.Length:15 }&&restored.Points[0][0]==14100&&restored.Points[^1][0]==100&&
+            restored.Points.Count(r=>(r[9]&1)!=0)==1&&restored.Points[13][7]==0&&restored.Points[12][7]==1&&
+            restored.Points[1][1]==420&&restored.Points[1][8]==0&&text.Length<3000&&
+            !text.Contains(s.TopCpu)&&!text.Contains(s.Problem),"numeric feedback survives audit serialization, without program names");
+        Check(history.Clip(39500)?.Points[^1][0]==500&&history.Clip(43000)==null,
+            "replay excludes data after receipt and does not reuse stale samples");
         Check(full.Contains("15 条采样")&&full.Contains("1 条有进程调整")&&full.Contains("播放 42 ms，前台 17 ms")&&
             full.Contains("音频中断增加 1 次")&&full.Contains("避让 15 条")&&full.Contains("绘制增加 0 次"),
             "feedback shows the recent playback and HUD window without an expired outlier");
         s.Time=45000;s.AudioGlitches=81;
         history.Observe(s,45000,new(){ObservedSample=41000,Draws=400});
         string delayed=Read(45200);
+        Check(history.Clip(45200)?.Points[^1] is { } tail&&tail[7]==-1&&tail[8]==-1,
+            "feedback replay cannot bridge audio and draw gaps");
         Check(delayed.Contains("有采样缺口")&&!delayed.Contains("增加 30 次")&&!delayed.Contains("391 次"),
             "feedback neither bridges time gaps nor counts a stale HUD report");
         s.Locked=true;
         history.Observe(s,46000,null);
         Check(Read(47000).Contains("缺少及时"),"screen lock drops earlier feedback context");
+        Check(history.Clip(47000)==null,"screen lock also clears replay points");
     }
     static void CheckRecordingSpace()
     {

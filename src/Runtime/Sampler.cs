@@ -87,7 +87,7 @@ static unsafe partial class App
         try
         {
             var p99=new P2Quantile(.99);
-            using var frames=new PresentListener();
+            using var frames=new PresentListener{Feedback=recentActivity.Connect()};
             var latency=Testing?new double[36000]:null;
             var gaps=Testing?new double[36000]:null;
             var phases=Testing?new (long focus,long frames,long cpu,long publish,long bytes)[36000]:null;
@@ -279,7 +279,7 @@ static unsafe partial class App
                         if(Bus.Plane2Sensors.TryRead(out var slow))Link.Shared.Publish(SharedTelemetry.Sensors,in slow);
                         engine.Tick(s,c.Brain);
                         media.Finish(s,engine.Book,c,t);
-                        recentActivity.Observe(s,t,Link.Hud);
+                        recentActivity.Observe(s,t,Link.Hud,media.Unassigned);
                         // Publish only stable presenter ownership. A focus change clears the
                         // family immediately in FastLoop even if reconciliation is still in flight.
                         var old=presenters;

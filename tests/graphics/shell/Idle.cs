@@ -178,6 +178,12 @@ static unsafe partial class Shell
             {
                 Click(bitmapWindow,frame.Slots[2].X+10,15);Flush();
                 Check(!panelOpen && !pressPending,"delayed clicks from the old client are discarded");
+                overBar=true; overAt=lastExpansion=0; wheel=0;
+                SendMessageW(bitmapWindow,0x20A,60u<<16,0);
+                int stale=wheel;
+                SendMessageW(Handle,0x20A,60u<<16,0);
+                Check(stale==0 && wheel==60,"only the new client accepts wheel input after promotion");
+                overBar=false;wheel=0;
             }
             Fold();
             discardAt=Environment.TickCount64;

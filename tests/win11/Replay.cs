@@ -6,6 +6,8 @@ internal static partial class Regression
     static bool eq(double a,double b)=> Math.Abs(a-b)<1e-5;
     public static string[] Run() {
         output.Clear();
+        FeedbackChecks();
+        DesktopPackets();
         void F(string label,double[] intervals,int expected,double m,double p,double l) {
             double[] x=intervals.ToArray();int[] bins=new int[7];
             PresentListener.PacingFromIntervals(x,x.Length,out int s,out double v50,out double v95,out double v99,out double low,out double phi,bins);
@@ -139,6 +141,7 @@ internal static partial class Regression
         Test("快速循环","唤醒间隔与工作时间分开记录",
             timing.OverBudget==2&&timing.Over16Ms==1&&timing.Over100Ms==1&&timing.LongestGap==350*step,
             timing.LongestGap.ToString());
+        AuditTail();
         Transfers();
         return output.ToArray();
     }

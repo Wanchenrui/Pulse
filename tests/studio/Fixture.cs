@@ -38,10 +38,20 @@ static unsafe class App
     internal static void ReportStutter() { feedback++; paused = true; }
     internal static void ProtectLastTarget(string expected) { if (expected == targetId) { target = ""; paused = true; } }
     internal static DecisionTrace[] History() => [
+        new() { Time=start.AddSeconds(5), Scene="Media", Rule="USER_CONTEXT", Action="卡顿时段回看",
+            Result="模拟数据 · 仅用于核对回看界面", Evidence=["合成的播放停顿与负载变化。没有改变进程状态。"],
+            Replay=new FeedbackReplay {Version=1, MediaGap=[11508,2920],ForegroundGap=[517,6410],
+                Points=Enumerable.Range(0,15).Select(i=>new int[]{
+                    14500-1000*i, i is 3 or 4 ? -1 : 166+(i*7%16),129+(i*31%155),
+                    375+(i*61%282),208+(i*17%102),573+i,3000+i*26,
+                    i==0?-1:0,i==0?-1:0,2|4|8|16,0
+                }).ToArray()} },
         new() { Time=start, Scene="Media", Rule="WATCH", Action="保护音视频", Result="没有可确认的算力竞争，保持当前状态",
             Target="sample-worker.exe", DryRun=true, Evidence=["检测到视频解码和音频活动", "模拟观测中未发现持续卡顿"] },
         new() { Time=start.AddMinutes(-3), Scene="Daily", Rule="TEST", Action="结束观察", Result="前台切换，未计入学习",
-            Evidence=["前台窗口变化"] }
+            Evidence=["前台窗口变化"] },
+        new() { Time=start.AddMinutes(-5), Scene="Daily", Rule="USER_CONTEXT", Action="卡顿时段回看",
+            Result="模拟数据 · 部分信号缺测", Replay=new FeedbackReplay{Version=1,Points=[[130,-1,-1,-1,220,560,360,-1,-1,0,0]]} }
     ];
     internal static string Save(Settings c)
     {

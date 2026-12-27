@@ -40,7 +40,7 @@ static unsafe partial class App
     public static readonly GameHistory LastGame=new();
     static BrainEngine brain;
     static readonly AutoResetEvent wake=new(false);
-    static readonly ConcurrentQueue<string> commands=new();
+    static readonly ConcurrentQueue<(string Action,long At)> commands=new();
     public static readonly Stopwatch Uptime=Stopwatch.StartNew();
     public static long TickMs,TickCount,TotalCpu,TotalAlloc,PeakCpu;
     internal static readonly RecordingSpace Storage=new();
@@ -178,7 +178,7 @@ static unsafe partial class App
     public static void Command(string cmd)
     {
         if(HudOnly){Link?.Action(cmd);return;}
-        if(commands.Count<64)commands.Enqueue(cmd);
+        if(commands.Count<64)commands.Enqueue((cmd,Environment.TickCount64));
         wake.Set();
     }
     public static void Wake()
@@ -186,7 +186,7 @@ static unsafe partial class App
         if(HudOnly){Link?.Report();return;}
         wake.Set();fastWake.Set();
     }
-    public static DecisionTrace[] History()=>HudOnly?Link?.Audit??[]:brain?.History()??[];
+    public static DecisionTrace[] History(DecisionTrace sent=null)=>HudOnly?Link?.Audit??[]:brain?.History(sent)??[];
 
     static long lastWrite,lastSummary,nextStatus,nextTransition;
     static Sample lastPublished;
@@ -452,15 +452,21 @@ static unsafe partial class App
     static readonly StutterHistory recentActivity=new();
     static void DrainCommands(BrainEngine engine)
     {
-        while (commands.TryDequeue(out var action))
+        while (commands.TryDequeue(out var request))
         {
+            var (action,at)=request;
             if (action == "undo") engine.Undo();
             else if (action == "resume") engine.Resume();
             else if (action == "stutter")
             {
                 engine.ReportStutter();
                 // Never hold up the rollback for formatting or diagnostic I/O.
-                if(!Locked&&!Off)engine.RecordStutterContext(recentActivity.Describe(Environment.TickCount64));
+                if(!Locked&&!Off)
+                {
+                    // Anchor the replay to receipt, never to the end of a slow rollback.
+                    var evidence=recentActivity.Describe(at);
+                    if(evidence.Length!=0)engine.RecordStutterContext(evidence,recentActivity.Clip(at));
+                }
             }
             else if (action == "resetlearn") engine.ResetLearning();
             else if (action.StartsWith("protect ",StringComparison.Ordinal)) engine.ProtectLastTarget(action[8..]);

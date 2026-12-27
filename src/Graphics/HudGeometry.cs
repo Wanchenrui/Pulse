@@ -26,6 +26,17 @@ internal static class HudGeometry
         return free <= 0 ? 5000 : Math.Clamp((int)Math.Round(x * 10000.0 / free), 0, 10000);
     }
 
+    // The dragged HWND retains its original physical dimensions until release.
+    // Preserve snapped edges, otherwise keep the same grip under the pointer.
+    internal static int DropPosition(int position, int start, int end, int before, int after, int grip)
+    {
+        int last = Math.Max(start, end - after);
+        if (position <= start) return start;
+        if (position + before >= end) return last;
+        int nextGrip = (int)Math.Round(grip * (double)after / Math.Max(1, before));
+        return Math.Clamp(position + grip - nextGrip, start, last);
+    }
+
     // -1, 0, +1 mean snapped to the leading edge, free, or trailing edge.
     // Enter at 12 DIP and leave at 24 DIP to avoid jitter near a boundary.
     public static int Snap(int value, int min, int max, float scale, ref int latch)

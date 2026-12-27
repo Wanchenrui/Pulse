@@ -117,6 +117,7 @@ internal sealed partial class PresentListener:IDisposable {
     readonly object blockLock=new object();
     readonly Observe callback;
     readonly string sessionName;
+    readonly int ownSession;
     IntPtr props=IntPtr.Zero,logger=IntPtr.Zero;
     IntPtr queryProps=IntPtr.Zero;
     ulong session,reader=Invalid;
@@ -190,9 +191,18 @@ internal sealed partial class PresentListener:IDisposable {
     readonly PresentBlock[] blockRing=new PresentBlock[BlockRingSize];
     int blockHead,blockCount;
 
+    [DllImport("kernel32.dll")] static extern bool ProcessIdToSessionId(int processId,out int sessionId);
+    static int CurrentSession(){
+        // Keep the owner and the DWM filter in the same login session. Looking
+        // up Process.SessionId via Process can collect the entire process list.
+        if(ProcessIdToSessionId(Environment.ProcessId,out int id))return id;
+        using var process=Process.GetCurrentProcess();
+        return process.SessionId;
+    }
     internal PresentListener(){
         callback=OnEvent;
-        using(var p=Process.GetCurrentProcess())sessionName="Pulse4.Present."+p.SessionId+App.Channel;
+        ownSession=CurrentSession();
+        sessionName="Pulse4.Present."+ownSession+App.Channel;
         controller=new Thread(ControlLoop){IsBackground=true,Name="Pulse · ETW control",Priority=ThreadPriority.BelowNormal};
         controller.Start();
     }
@@ -245,6 +255,7 @@ internal sealed partial class PresentListener:IDisposable {
             }
         })){IsBackground=true,Name="Foreground Present events",Priority=ThreadPriority.BelowNormal};
         activeGen=gen;
+        FeedbackBoundary();
         lock(dataLock)running=true;
         AppDomain.CurrentDomain.ProcessExit+=Cleanup;
         thread.Start();
@@ -302,11 +313,9 @@ internal sealed partial class PresentListener:IDisposable {
         if(tick<nextDesktopCheck)return;
         nextDesktopCheck=tick+Stopwatch.Frequency*30;
         if(desktopPid>0&&tick-Volatile.Read(ref lastDesktopEvent)<Stopwatch.Frequency*4)return;
-        int self;
-        using(var p=Process.GetCurrentProcess())self=p.SessionId;
         int target=0;
         foreach(var p in Process.GetProcessesByName("dwm"))using(p){
-            try{if(p.SessionId==self)target=p.Id;}catch{}
+            try{if(p.SessionId==ownSession)target=p.Id;}catch{}
         }
         if(target==desktopPid)return;
         lock(dataLock){desktopPid=target;DesktopFrames.Clear();LastId.Clear();DesktopPresents.Clear();lastCompositionId=long.MinValue;}
@@ -380,6 +389,11 @@ internal sealed partial class PresentListener:IDisposable {
             }
         }catch{} // Never propagate a managed error through ETW.
     }
+    // Only the full desktop app consumes these samples. Lightweight statistics
+    // probes omit the partial implementation and incur no diagnostic work.
+    partial void FeedbackPresent(ulong id,long qpc);
+    partial void FeedbackBoundary();
+    partial void FeedbackLoss(long qpc);
     void RecordPresent(bool video,int owner,ulong pointer,long time)
     {
         var ids=video?videoIds:chainIds;
@@ -394,6 +408,7 @@ internal sealed partial class PresentListener:IDisposable {
         }
         if(!timeline.TryGetValue(id,out var frames))timeline[id]=frames=new Queue<long>(256);
         bool truncated=Push(frames,time,!video);
+        FeedbackPresent(id,time);
         if(!video)
         {
             if(truncated)Volatile.Write(ref lastTruncatedQpc,time);
@@ -551,6 +566,7 @@ internal sealed partial class PresentListener:IDisposable {
         uint evLost=(uint)Marshal.ReadInt32(queryProps,88);
         uint bufLost=(uint)Marshal.ReadInt32(queryProps,100);
         if(evLost>lastEventsLost || bufLost>lastBuffersLost){
+            FeedbackLoss(nowQpc);
             Volatile.Write(ref lossUntil,nowQpc+3*Stopwatch.Frequency);
         }
         lastEventsLost=evLost;

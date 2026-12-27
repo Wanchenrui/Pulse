@@ -10,6 +10,7 @@
 <script src="/studio.js" defer></script>
 <script src="/charts.js" defer></script>
 <script src="/workshop.js" defer></script>
+<script src="/review.js" defer></script>
 <script src="/controls.js" defer></script>
 </head>
 <body>
@@ -150,6 +151,26 @@
     <button data-report><i data-icon="pulse"></i>刚才卡了</button>
     <button data-protect disabled><i data-icon="shield"></i>豁免目标</button>
   </div></div>
+  <section id="review" class="panel" aria-labelledby="reviewTitle" hidden>
+    <div class="row">
+      <h2 id="reviewTitle"><i data-icon="pulse"></i>卡顿时段回看</h2>
+      <select id="reviewPick" aria-label="选择卡顿反馈时间"></select>
+    </div>
+    <div class="review-peaks" id="reviewPeaks"></div>
+    <div class="review-layout">
+      <div>
+        <div class="row"><b>反馈前 15 秒</b><span id="reviewCount" class="small"></span></div>
+        <div id="reviewPlot"></div>
+        <div id="reviewGuide" class="small">点选图上的采样，或用方向键切换。纵轴独立，缺测留空。</div>
+      </div>
+      <div class="review-side">
+        <div class="row"><b id="reviewAt"></b><span class="small" id="reviewIndex"></span></div>
+        <input type="range" id="reviewSample" aria-label="回看采样时刻" min="0" max="1" step="1" aria-describedby="reviewGuide">
+        <div id="reviewReadout" aria-live="polite" aria-atomic="true"></div>
+      </div>
+    </div>
+    <p class="small" id="reviewNotice"></p>
+  </section>
   <div class="panel" id="log"></div>
 </section>
 

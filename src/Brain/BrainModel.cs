@@ -86,6 +86,20 @@ public sealed class DecisionTrace
     public string[] Evidence { get; set; } = Array.Empty<string>();
     public TracePoint? Before { get; set; }
     public TracePoint? After { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public FeedbackReplay? Replay { get; set; }
+}
+
+// Numeric-only payload saved on explicit feedback. No process identities, wall
+// timestamps or sampled titles. Empty gap arrays mean the source was unavailable.
+public sealed class FeedbackReplay
+{
+    public int Version { get; set; }
+    public int[][] Points { get; set; } = [];
+    public int[] MediaGap { get; set; } = [];
+    public int[] ForegroundGap { get; set; } = [];
+    public string MediaNote { get; set; } = "";
+    public string ForegroundNote { get; set; } = "";
 }
 
 public sealed class TracePoint

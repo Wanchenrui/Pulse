@@ -36,7 +36,7 @@ internal sealed class HudReport
 internal sealed class DesktopLink:IDisposable
 {
     enum Kind:byte {Frame=1,Activity,Events,Audit,Focus,Settings,Report,Action,Command,Close,Ready}
-    const int MaxLength=256*1024;
+    const int MaxLength=DesktopPacket.MaxLength;
     [DllImport("kernel32.dll")] static extern bool GetNamedPipeServerProcessId(SafePipeHandle handle,out int pid);
     [DllImport("kernel32.dll")] static extern bool GetNamedPipeClientProcessId(SafePipeHandle handle,out int pid);
     readonly PipeStream pipe;
@@ -144,18 +144,9 @@ internal sealed class DesktopLink:IDisposable
         if(Interlocked.Increment(ref outstanding)>64){Interlocked.Decrement(ref outstanding);App.ErrorText="控制请求过多，请稍后重试";return;}
         control.Enqueue((type,data));Signal();
     }
-    readonly byte[] sendBuffer=new byte[16384];
-    // The single writer awaits each transfer before reusing this buffer.
-    ValueTask Packet(Kind type,ReadOnlySpan<byte> body=default)
-    {
-        if(body.Length>MaxLength)throw new InvalidDataException("界面消息过长");
-        int n=body.Length+5;
-        var data=sendBuffer.Length>=n?sendBuffer:new byte[n];
-        data[0]=(byte)type;
-        BinaryPrimitives.WriteInt32LittleEndian(data.AsSpan(1),body.Length);
-        body.CopyTo(data.AsSpan(5));
-        return pipe.WriteAsync(data.AsMemory(0,n));
-    }
+    readonly DesktopPacket outgoing=new();
+    ValueTask Packet(Kind type,ReadOnlySpan<byte> body=default)=>pipe.WriteAsync(outgoing.Frame((byte)type,body));
+    ValueTask SendEncoded(Kind type)=>pipe.WriteAsync(outgoing.Frame((byte)type));
     ValueTask SendCommand(UiCommand cmd)=>Packet(Kind.Command,MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref cmd,1)));
     long lastTick;
     HardwareEvent[] sentEvents;
@@ -168,25 +159,26 @@ internal sealed class DesktopLink:IDisposable
         lastTick=tick;
         var packet=new PulseSnapshot{Value=s,Elevated=App.DaemonElevated,Tick=tick,Elapsed=App.TickMs,TotalCpu=App.TotalCpu,
             Epoch=s.FrameEpoch,Chain=s.FrameChain,MediaChain=s.MediaChain,Warning=App.Storage.Paused?App.Storage.Notice:App.ErrorText,Hidden=Array.ConvertAll(s.ProtectedMonitors,x=>(long)x)};
-        byte[] payload=JsonSerializer.SerializeToUtf8Bytes(packet,Json.Default.PulseSnapshot);
-        if(Shared.TrySnapshot(payload))await Packet(Kind.Frame).ConfigureAwait(false);
-        else await Packet(Kind.Activity,payload).ConfigureAwait(false);
+        outgoing.Encode(packet,Json.Default.PulseSnapshot);
+        if(Shared.TrySnapshot(outgoing.Body))await Packet(Kind.Frame).ConfigureAwait(false);
+        else await SendEncoded(Kind.Activity).ConfigureAwait(false);
         if(!ReferenceEquals(sentEvents,App.Events))
         {
             sentEvents=App.Events;
-            await Packet(Kind.Events,JsonSerializer.SerializeToUtf8Bytes(sentEvents,Json.Default.HardwareEventArray)).ConfigureAwait(false);
+            outgoing.Encode(sentEvents,Json.Default.HardwareEventArray);
+            await SendEncoded(Kind.Events).ConfigureAwait(false);
         }
-        var trace=App.History();
-        if(trace.Length>0&&!ReferenceEquals(sentEntry,trace[0]))
+        var trace=App.History(sentEntry);
+        if(trace.Length>0)
         {
             sentEntry=trace[0];
-            byte[] history=JsonSerializer.SerializeToUtf8Bytes(trace,Json.Default.DecisionTraceArray);
-            while(history.Length>MaxLength&&trace.Length>1)
+            outgoing.Encode(trace,Json.Default.DecisionTraceArray);
+            while(outgoing.Length>MaxLength&&trace.Length>1)
             {
                 trace=trace[..(trace.Length/2)];
-                history=JsonSerializer.SerializeToUtf8Bytes(trace,Json.Default.DecisionTraceArray);
+                outgoing.Encode(trace,Json.Default.DecisionTraceArray);
             }
-            if(history.Length<=MaxLength)await Packet(Kind.Audit,history).ConfigureAwait(false);
+            if(outgoing.Length<=MaxLength)await SendEncoded(Kind.Audit).ConfigureAwait(false);
         }
     }
     ValueTask WriteReport()
@@ -194,7 +186,8 @@ internal sealed class DesktopLink:IDisposable
         App.Bus.GetStudioChild(out int studio,out long birth);
         var report=new HudReport{ObservedSample=Volatile.Read(ref Shell.ReportedSample),StudioPid=studio,StudioBirth=birth,Draws=Shell.Draws,DrawTicks=Shell.DrawTicks,LastDraw=Shell.LastDraw,
             Status=Shell.Status(),Overlay=Shell.StudioOverlay,Locked=App.Locked,Off=App.Off};
-        return Packet(Kind.Report,JsonSerializer.SerializeToUtf8Bytes(report,Json.Default.HudReport));
+        outgoing.Encode(report,Json.Default.HudReport);
+        return SendEncoded(Kind.Report);
     }
     async Task Write()
     {
@@ -208,7 +201,10 @@ internal sealed class DesktopLink:IDisposable
                 if(!producer)
                 {
                     if(Interlocked.Exchange(ref settingsChanged,0)!=0)
-                        await Packet(Kind.Settings,JsonSerializer.SerializeToUtf8Bytes(App.Config,Json.Default.Settings)).ConfigureAwait(false);
+                    {
+                        outgoing.Encode(App.Config,Json.Default.Settings);
+                        await SendEncoded(Kind.Settings).ConfigureAwait(false);
+                    }
                     if(Interlocked.Exchange(ref reportChanged,0)!=0)await WriteReport().ConfigureAwait(false);
                     while(App.Bus.TryDequeueCommand(out var cmd))
                     {
@@ -229,6 +225,7 @@ internal sealed class DesktopLink:IDisposable
             }
         }
         catch(Exception ex){Disconnect(ex);}
+        finally{outgoing.Dispose();}
     }
     void CopyFocus()
     {

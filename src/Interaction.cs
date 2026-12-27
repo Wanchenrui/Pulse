@@ -26,11 +26,11 @@ static unsafe partial class Shell
     static readonly BarFrame peekFrame = new();
     static Point dragPoint;
     static Rect dragRect;
-    static int hover = -1, pressedSlot = -1, dragMonitor, snapX, snapY, wheel;
+    static int hover = -1, pressedSlot = -1, dragMonitor, dragOrigin, snapX, snapY, wheel;
     static long hideAt = Never, overAt, peekUntil = Never;
     static long lastExpansion, captureUntil = Never;
     static Point revealPoint;
-    static long revealUntil;
+    static long revealUntil, hoverAfterDrop;
     static int dockMonitor, dockOffset, dockX, dockY, dockRevision;
     static bool awaitingDock;
     static long dockUntil = Never;
@@ -105,8 +105,11 @@ static unsafe partial class Shell
             return;
         }
         if (!peekRegistered || *(uint*)buffer != 1) return;
-        ushort flags = *(ushort*)(buffer + header + 2);
-        ushort key = *(ushort*)(buffer + header + 6);
+        HandlePeekKey(*(ushort*)(buffer + header + 6), *(ushort*)(buffer + header + 2));
+    }
+
+    static void HandlePeekKey(ushort key, ushort flags)
+    {
         bool up = (flags & 1) != 0;
         bool alt = key == 0xA5 || key == 0x12 && (flags & 2) != 0;
         bool target = peekKey == "RAlt" ? alt : key == 0x91;
@@ -237,6 +240,29 @@ static unsafe partial class Shell
 
     static void Choose(int index) => App.Edit(c => { c.Page = index; c.Auto = false; });
 
+    // Wheel messages can contain several detents, or a fraction of one.
+    static int WheelSteps(ref int residual, nuint w)
+    {
+        residual += (short)(w >> 16);
+        int steps = residual / 120;
+        residual %= 120;
+        return steps;
+    }
+
+    static int Turn(int current, int steps, int count) => (current - steps % count + count) % count;
+
+    static void TurnPage(int steps)
+    {
+        int selected = App.Config.Choose(App.Latest);
+        // The writer may drain several gestures into the same settings copy.
+        // Resolve relative turns against that copy in their original order.
+        App.Edit(c =>
+        {
+            c.Page = Turn(c.Auto ? selected : c.Page, steps, c.Profiles.Length);
+            c.Auto = false;
+        });
+    }
+
     static int HitSlot(int x, int y)
     {
         if (x < 0 || y < 0 || x >= rect.W || y >= rect.H || frame.HorizonMode != 2) return -1;
@@ -251,6 +277,7 @@ static unsafe partial class Shell
     static void Press(int x, int y)
     {
         if (!InputReady() || pressPending || dragging) return;
+        hoverAfterDrop = 0;
         EndCover();
         dragPoint = new() { X = x, Y = y };
         if (!ClientToScreen(BarWindow, ref dragPoint)) return;
@@ -261,7 +288,7 @@ static unsafe partial class Shell
             !DragThreshold(dragPoint.X - revealPoint.X, dragPoint.Y - revealPoint.Y, slop, slop))
             pressedSlot = -1;
         revealUntil = 0;
-        dragRect = rect; dragMonitor = ScreenId; snapX = snapY = 0;
+        dragRect = rect; dragOrigin = dragMonitor = ScreenId; snapX = snapY = 0;
         pressPending = true; hideAt = Never;
         captureUntil = Environment.TickCount64 + 12000;
         SetCapture(BarWindow);
@@ -317,7 +344,19 @@ static unsafe partial class Shell
         int index = dragMonitor, left = rect.L, top = rect.T;
         var area = screens[index].Work;
         string dock = top == area.T ? "top" : rect.B == area.B ? "bottom" : "float";
-        int offset = HudGeometry.DockOffset(area.W, rect.W, left - area.L);
+        int targetWidth = rect.W;
+        if (index != dragOrigin && page != null)
+        {
+            int available = DesktopWidth(index);
+            int dip = pressedPill ? Math.Min(HudGeometry.PillWidth, available) :
+                HudGeometry.Width(page.Slots.Sum(slot => slot.Width), page.Slots.Length, available);
+            targetWidth = HudGeometry.Px(dip, scales[index]);
+            int targetHeight = HudGeometry.Px(pressedPill ? HudGeometry.PillHeight : HudGeometry.BarHeight, scales[index]);
+            left = HudGeometry.DropPosition(left, area.L, area.R, dragRect.W, targetWidth, dragPoint.X - dragRect.L);
+            top = HudGeometry.DropPosition(top, area.T, area.B, dragRect.H, targetHeight, dragPoint.Y - dragRect.T);
+        }
+        int offset = HudGeometry.DockOffset(area.W, targetWidth, left - area.L);
+        hoverAfterDrop = Environment.TickCount64 + HudGeometry.DwellMs;
         // Save asynchronously. A sample arriving during the write should not
         // snap the window back to the previous location for a single frame.
         awaitingDock = true; dockMonitor = index; pendingDock = dock;
@@ -445,6 +484,9 @@ static unsafe partial class Shell
                         }
                         return 0;
                     case 0x312:
+                        // WM_HOTKEY can precede queued raw input for the
+                        // modifier chord. The explicit shortcut takes priority.
+                        if (w is 1 or 2 or 3) FinishPeek();
                         if (w == 1) Swap();
                         else if (w == 2) ToggleExpanded();
                         else if (w == 3 && !App.Locked && !App.Off) Stutter();
@@ -459,6 +501,13 @@ static unsafe partial class Shell
                         if (frame.HorizonMode == 1 && HudGeometry.HoverToExpand(App.Config.Horizon.Pinned && !foldedPin,
                             App.Config.Horizon.CeilingKiss, dragging || pressPending, overBar, !InputReady()))
                         {
+                            if (Environment.TickCount64 < hoverAfterDrop)
+                            {
+                                // A hover started before the drop no longer
+                                // describes a deliberate pause at this point.
+                                trackingBar = Track(BarWindow, true);
+                                return 0;
+                            }
                             var pt = new Point { X = x, Y = y };
                             if (ClientToScreen(BarWindow, ref pt)) ExpandUnderPointer(pt);
                         }
@@ -472,12 +521,8 @@ static unsafe partial class Shell
                         if (InputReady() && overBar && !pressPending && !dragging && frame.HorizonMode == 2 &&
                             App.Config.Horizon.TopEdgeWheel && Environment.TickCount64 - Math.Max(overAt, lastExpansion) >= 140)
                         {
-                            wheel += (short)(w >> 16);
-                            if (Math.Abs(wheel) >= 120)
-                            {
-                                Choose((App.Config.Choose(App.Latest) + (wheel > 0 ? 2 : 1)) % 3);
-                                wheel %= 120;
-                            }
+                            int steps = WheelSteps(ref wheel, w);
+                            if (steps != 0) TurnPage(steps);
                         }
                         return 0;
                     case 0x7E: case 0x1A:

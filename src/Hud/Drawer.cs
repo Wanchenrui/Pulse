@@ -294,6 +294,7 @@ static unsafe partial class Shell
                 return 0;
             case 0x2A3:
                 trackingPanel = overPanel = false; drawer.Hover = -1;
+                panelWheel = 0;
                 if (drawer.Pressed >= 0)
                 {
                     drawer.Pressed = -1; captureUntil = Never;
@@ -324,11 +325,11 @@ static unsafe partial class Shell
                 drawer.Pressed = -1; captureUntil = Never; panelDirty = true; break;
             case 0x20A:
                 if (!overPanel || Suppress()) return 0;
-                panelWheel += (short)(w >> 16);
-                if (Math.Abs(panelWheel) >= 120)
+                int steps = WheelSteps(ref panelWheel, w);
+                if (steps != 0)
                 {
-                    drawer.Tab = (drawer.Tab + (panelWheel > 0 ? 3 : 1)) % 4;
-                    panelWheel %= 120; panelDirty = true;
+                    drawer.Tab = Turn(drawer.Tab, steps, HudBlade.Tabs.Length);
+                    panelDirty = true;
                 }
                 return 0;
             case 0x02E0:

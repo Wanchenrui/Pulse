@@ -37,8 +37,18 @@ internal static class App
     public static string Failure;
     public static bool ShouldHideOverlay(nint monitor) => Suppressed;
     public static void Wake() { }
+    static List<Action<Settings>> edits;
+    public static void Batch(Action input)
+    {
+        // Match RunEdits draining multiple intents into a single writable copy.
+        var batch=edits=new();
+        try { input(); }
+        finally { edits=null; }
+        if (batch.Count>0) Edit(c=>{ foreach(var edit in batch) edit(c); });
+    }
     public static void Edit(Action<Settings> edit)
     {
+        if (edits!=null) { edits.Add(edit); return; }
         var copy = JsonSerializer.Deserialize(JsonSerializer.Serialize(Config, Json.Default.Settings), Json.Default.Settings);
         edit(copy);
         copy.Revision++;
@@ -372,6 +382,7 @@ static unsafe partial class Shell
             if (args.Contains("idle")) return IdleBench();
             if (args.Contains("residency")) return Residency();
             Cycle(false,true); Cycle(false); Cycle(true);
+            VerifyInputEdges();
             MeasureMaterials();
             nint foreground=GetForegroundWindow();
             Check(foreground==0 || foreground!=BarWindow && foreground!=Handle && foreground!=panel, "no activation");

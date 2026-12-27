@@ -65,6 +65,15 @@ function setFeedback(){
     el.dataset.target=t;el.dataset.targetId=id;
   });
 }
+const ruleGroup=code=>{
+  for(const [prefix,label] of [['USER_CONTEXT','反馈回看'],['USER_','用户操作'],['MEM','内存保护'],
+    ['POWER','电源控制'],['THERMAL','温控'],['GUARD','保护条件'],['JOB','作业组限速'],['GOV','限速检查'],
+    ['LEASE','调整恢复'],['WAL','恢复记录'],['SCENE','场景识别'],['LEARN','本机学习'],['VERIFY','效果复核'],
+    ['SPRT','效果复核'],['QOS','前台优先级'],['SPILLOVER','临时调整'],['YIELD','计算让路'],['ANTI_HIJACK','抢占保护']]){
+    if(typeof code==='string'&&code.startsWith(prefix))return label;
+  }
+  return '调度记录';
+};
 let auditPending=false;
 async function refreshAudit(force){
   if(auditPending)return;
@@ -75,7 +84,7 @@ async function refreshAudit(force){
     const items=await api(force?'audit':'audit '+stamp);
     if(items.unchanged)return;
     const expanded=new Set($$('#log details[open]').map(d=>d.dataset.time));
-    history=items;cause();
+    history=items;cause();feedbackReview.update(items);
     const point=p=>['low','p99','cpuTemp','dpc'].map((k,i)=>['1% Low ','P99 ','CPU ','DPC '][i]+format(k,p?.[k])).join(' · ');
     $('#log').innerHTML=history.map((entry,i)=>{
       const open=expanded.has(entry.time)||!expanded.size&&force&&i===0;
@@ -83,7 +92,7 @@ async function refreshAudit(force){
       return '<details data-time="'+esc(entry.time)+'" '+(open?'open':'')+'><summary><time>'+clock(entry.time,true)+
         '</time><span class="badge '+(entry.dryRun?'dry':'')+'">'+(entry.dryRun?'模拟':'记录')+'</span><b>'+esc(entry.action)+'</b>'+
         '<span>'+esc(entry.result)+'</span>'+icon('down')+'</summary><div class="evidence">'+
-        '<p>'+esc(scenes[entry.scene]||entry.scene)+' · '+esc(entry.rule)+(name?' · '+esc(name):'')+'</p>'+
+        '<p>'+esc(scenes[entry.scene]||entry.scene)+' · <span title="'+esc(entry.rule)+'">'+ruleGroup(entry.rule)+'</span>'+(name?' · '+esc(name):'')+'</p>'+
         (entry.evidence||[]).map(note=>'<p>'+esc(note)+'</p>').join('')+
         (entry.before?'<p>调整前　'+esc(point(entry.before))+'</p>':'')+(entry.after?'<p>复核时　'+esc(point(entry.after))+'</p>':'')+
         (/^[^\\/:*?"<>|]+\.exe$/i.test(name)?'<button data-exempt="'+i+'">始终豁免 '+esc(name)+'</button>':'')+

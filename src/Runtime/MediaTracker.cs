@@ -23,6 +23,7 @@ internal sealed class MediaTracker
     readonly Dictionary<int,int> roots=new(128);
     readonly Dictionary<int,(nint window,nint monitor,bool moreWindows,bool moreMonitors)> screens=new(8);
     bool ambiguous;
+    internal bool Unassigned {get;private set;}
     readonly List<int> safe=new(64),foregroundPresenters=new(8),backgroundPresenters=new(4);
     readonly HashSet<int> activeMedia=new();
     readonly List<nint> monitors=new(4),expired=new(4);
@@ -87,7 +88,7 @@ internal sealed class MediaTracker
     {
         if(pass!=version){pass=version;roots.Clear();}
         visible.Clear();safe.Clear();protectedRoots.Clear();decoding.Clear();sounding.Clear();drawing.Clear();
-        foregroundPresenters.Clear();backgroundPresenters.Clear();activeMedia.Clear();screens.Clear();ambiguous=false;
+        foregroundPresenters.Clear();backgroundPresenters.Clear();activeMedia.Clear();screens.Clear();ambiguous=Unassigned=false;
         s.SecondaryPresenterVerified=s.VideoActive=s.VideoInFocus=s.MediaPlayback=s.MediaForeground=false;s.VideoEvidence="";
         foreach(var surface in s.Surfaces)
         {
@@ -147,6 +148,7 @@ internal sealed class MediaTracker
         // only one family is eligible for the separate playback timeline.
         int selected=s.VideoInFocus?fg:activeMedia.Count==1?SingleOwner():0;
         ambiguous=screens.TryGetValue(selected,out var owners)&&owners.moreWindows&&owners.moreMonitors;
+        Unassigned=ambiguous||selected==0&&activeMedia.Count>1;
         if(ambiguous)s.VideoInFocus=false;
         s.MediaPlayback=s.VideoActive;
         s.MediaForeground=s.VideoInFocus;

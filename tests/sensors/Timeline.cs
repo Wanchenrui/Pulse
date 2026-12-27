@@ -68,6 +68,8 @@ internal sealed partial class PresentListener
     }
     internal static void TestTimelines(Action<bool,string> check)
     {
+        using(var self=Process.GetCurrentProcess())
+            check(CurrentSession()==self.SessionId,"Present owner and compositor filter use the process login session");
         using(var player=new PresentListener(true))
         {
             long tick=Stopwatch.GetTimestamp(),clock=Stopwatch.Frequency;

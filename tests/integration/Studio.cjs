@@ -252,6 +252,24 @@ assert(dir&&fs.existsSync(dir),'Pass a temporary test directory');
     ok(await p.locator('#protect').isDisabled(),'new exemption requires a concrete target');
   }
   await clickTab(3);
+  await p.waitForSelector('#review:not([hidden])',{timeout:15000});
+  ok(await p.locator('#reviewSample').isVisible() && (await p.locator('#reviewCount').innerText()).includes('条采样'),
+    'feedback replay reached browser');
+  if(fixture){
+    ok((await p.locator('#reviewPeaks').textContent()).includes('1150.8 ms') &&
+        (await p.locator('#reviewPlot .review-interval').count())===2,'one long interval visible alongside low P99 values');
+    await p.click('#reviewPeaks button:nth-child(2)');
+    ok((await p.locator('#reviewAt').innerText()).includes('6.5'),'foreground peak selects the nearest observation');
+    await p.locator('#reviewSample').press('ArrowRight');
+    ok((await p.locator('#reviewAt').innerText()).includes('5.5'),'replay keyboard changes the sample');
+    await p.locator('.review-rail').first().click({position:{x:2,y:5}});
+    ok((await p.locator('#reviewAt').innerText()).includes('14.5'),'replay pointer respects the time axis');
+    await p.selectOption('#reviewPick',{index:1});
+    ok((await p.locator('#reviewReadout').textContent()).includes('缺测') && await p.locator('#reviewSample').isDisabled()
+      && !(await p.locator('#reviewPeaks').textContent()).includes('1150.8'),'one sample does not borrow earlier timing or audio');
+    await p.selectOption('#reviewPick',{index:0});
+    await shot('feedback');
+  }
   if(!fixture){
     await p.waitForFunction(()=>document.querySelector('#log').textContent.includes('卡顿时段回看'),null,{timeout:15000});
     const evidence=await p.locator('#log details').filter({hasText:'卡顿时段回看'}).first().textContent();

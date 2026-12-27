@@ -607,19 +607,40 @@ internal sealed class BrainAudit : IDisposable
         file = Path.Combine(directory, "DecisionTrace.jsonl");
         try
         {
-            if (!File.Exists(file) || new FileInfo(file).Length > MaxFile + 65536) return;
-            foreach (string line in File.ReadLines(file, Encoding.UTF8))
+            if (!File.Exists(file)) return;
+            using var input = File.OpenRead(file);
+            long length = input.Length;
+            if (length > MaxFile + 65536) return;
+            // A normal UTF-8 tail contains more than a full ring. If large or
+            // malformed rows leave gaps, replay from the beginning exactly once.
+            const int tail = 96 * 1024;
+            if (length > tail)
             {
-                if (line.Length is < 2 or > 16384) continue;
-                try
-                {
-                    var entry = JsonSerializer.Deserialize(line, Json.Default.DecisionTrace);
-                    if (entry != null && entry.Evidence is { Length: <= 32 }) Push(entry);
-                }
-                catch (JsonException) { } // Ignore a torn final line after a crash.
+                Replay(input, length - tail);
+                if (count == Limit) return;
+                index = count = 0;
+                Array.Clear(ring);
             }
+            Replay(input, 0);
         }
         catch (Exception) { failed = true; }
+    }
+
+    private void Replay(Stream input, long offset)
+    {
+        input.Position = offset;
+        using var reader = new StreamReader(input, Encoding.UTF8, detectEncodingFromByteOrderMarks: offset == 0, leaveOpen: true);
+        if (offset != 0) reader.ReadLine(); // Never interpret a partial first record.
+        while (reader.ReadLine() is string line)
+        {
+            if (line.Length is < 2 or > 16384) continue;
+            try
+            {
+                var entry = JsonSerializer.Deserialize(line, Json.Default.DecisionTrace);
+                if (entry != null && entry.Evidence is { Length: <= 32 }) Push(entry);
+            }
+            catch (JsonException) { } // Ignore a torn final line after a crash.
+        }
     }
 
     private void Push(DecisionTrace entry)
@@ -632,10 +653,13 @@ internal sealed class BrainAudit : IDisposable
         }
     }
 
-    internal DecisionTrace[] History()
+    internal DecisionTrace[] History(DecisionTrace? sent = null)
     {
         lock (gate)
         {
+            // Compare identities under the same lock as the copy. Two decisions
+            // may have equal timestamps, and the ring can wrap between samples.
+            if (count == 0 || ReferenceEquals(sent, ring[(index + Limit - 1) % Limit])) return [];
             DecisionTrace[] result = new DecisionTrace[count];
             for (int i = 0; i < count; i++) result[i] = ring[(index + Limit - i - 1) % Limit]!;
             return result;
@@ -655,7 +679,8 @@ internal sealed class BrainAudit : IDisposable
     }
 
     internal void Add(string rule, string action, string result, bool dry, string[] evidence,
-        string target = "", int amount = 0, TracePoint? before = null, TracePoint? after = null)
+        string target = "", int amount = 0, TracePoint? before = null, TracePoint? after = null,
+        FeedbackReplay? replay = null)
     {
         var entry = new DecisionTrace
         {
@@ -668,6 +693,7 @@ internal sealed class BrainAudit : IDisposable
             Evidence = evidence,
             Target = target,
             Count = amount,
+            Replay = replay,
             Before = before,
             After = after
         };
@@ -707,11 +733,17 @@ internal sealed class BrainAudit : IDisposable
             if (File.Exists(file) && new FileInfo(file).Length > MaxFile)
             {
                 var tail = new Queue<string>(Limit);
+                int size = 0;
                 if (new FileInfo(file).Length < MaxFile + 65536)
                     foreach (string prior in File.ReadLines(file, Encoding.UTF8))
                     {
-                        if (prior.Length > 3000) continue;
-                        if (tail.Count >= Limit) tail.Dequeue();
+                        // The replay reader accepts up to 16 Ki characters. A
+                        // longer diagnostic can be legitimate. Bound the whole
+                        // retained tail in bytes and evict the oldest line first.
+                        if (prior.Length is < 2 or > 16384) continue;
+                        size += Encoding.UTF8.GetByteCount(prior) + 1;
+                        while (tail.Count > 0 && (tail.Count >= Limit || size > MaxFile / 2))
+                            size -= Encoding.UTF8.GetByteCount(tail.Dequeue()) + 1;
                         tail.Enqueue(prior);
                     }
                 BrainFile.Replace(file, Encoding.UTF8.GetBytes(string.Join("\n", tail) + "\n"), false);

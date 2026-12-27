@@ -25,6 +25,14 @@
 - `MediaTracker.cs` 以可见窗口、进程关系和设备活动确定播放应用。窗口横跨两块屏幕时，两边均受保护，普通最大化边框不触发相邻屏幕。相同播放进程在不同屏幕上有多个窗口时，对象归属可能不明确。此时保护相关屏幕，单独的播放帧指标留空。
 - 温度源优先读取用户已有的可验证信息。HWiNFO 共享数据不可用时，可使用受支持的其他读数。无有效封装温度时不因离线而新触发限频。磁盘样本携带采集时刻，复用缓存不增加低负载连续计数。
 
+## 卡顿反馈的时间范围
+
+反馈回看在采集进程内复用已经配对的成功提交，另存最多 8,192 条链标识和 QPC 时间戳。不会启动额外的 ETW 会话。反馈时先执行撤回，随后读取最近的有界缓存，预留 64 条应对并发写入。只对同一个进程实例、角色、提交链计算时差。采样间断、归属不明、锁屏、事件丢失、乱序和记录被覆盖分别处理。超过容量时可能只覆盖窗口末段，界面会显示提示。ETW 迟送的事件可能在反馈时尚未收到。
+
+回看与强度选择相互独立。只在用户反馈时将有效数值和可用性说明打包进决策记录。图中时间相对于反馈请求，无需查询应用路径、采集窗口标题或获取声音。查看 [提交间隔测试](../tests/win11/FeedbackFrames.cs) 和 [浏览器交互测试](../tests/integration/Studio.cjs)。
+
+采集端与界面端分别在单一写循环中复用报文缓冲，写完成后才会覆盖。决策记录没有新增条目时不复制整个环。超过消息上限的历史只发送最新一段。
+
 ## 显示与交互
 
 默认收起状态使用 Direct2D、DirectWrite 和 WIC 位图，通过独立的普通 Win32 窗口处理输入与重绘，无需常驻 D3D 设备。展开时先保留可交互画面。持续展开约 550 毫秒后可后台准备 DirectComposition，避开按压或已打开的抽屉，再完成交接。收回约 15 秒后可释放加速资源。固定悬浮条和自定义半透明外观保留合成路径，使用交换链等待对象控制提交节奏。静态材质和曲线由本机绘制，界面不读取桌面像素。微胶囊在读数发生有意义的变化后重绘。用户主动选择的轻量模式、设备不可用、冷恢复首帧和临时查看有独立绘制路径。[DXGI 帧等待对象](https://learn.microsoft.com/en-us/windows/win32/api/dxgi1_3/nf-dxgi1_3-idxgiswapchain2-getframelatencywaitableobject)
@@ -52,6 +60,6 @@
 
 `FrameTicks` 统计前台采到至少 10 个帧间隔且速率不低于 18 FPS 的快速采样次数。`ValidFrameTicks` 统计其中帧证据有效的次数，`DelayedFrameTicks` 只统计其中事件交付延迟的次数。两者之和可能小于总数，另有加载、切换和丢事件等状态。三个计数器都不是实际呈帧总数。
 
-4.0.2 在快速循环内只记录时间戳、阈值计数和最慢一次的分段耗时。`FastOver1_5Ms`、`FastOver16Ms`、`FastOver100Ms` 统计工作时间超限次数。`FastMaxIntervalMs` 独立记录相邻唤醒间隔。`FastWorstTick` 标定最慢一次，`FastWorstFocusMs`、`FastWorstFramesMs`、`FastWorstEvidenceMs`、`FastWorstCoreReadMs`、`FastWorstPublishMs`，分别覆盖前台核验与通知、呈帧读取、证据汇总、核心缓存读取与发布。线程被系统暂停的时间可能落入任意一段。
+4.1.0 在快速循环内只记录时间戳、阈值计数和最慢一次的分段耗时。`FastOver1_5Ms`、`FastOver16Ms`、`FastOver100Ms` 统计工作时间超限次数。`FastMaxIntervalMs` 独立记录相邻唤醒间隔。`FastWorstTick` 标定最慢一次，`FastWorstFocusMs`、`FastWorstFramesMs`、`FastWorstEvidenceMs`、`FastWorstCoreReadMs`、`FastWorstPublishMs`，分别覆盖前台核验与通知、呈帧读取、证据汇总、核心缓存读取与发布。线程被系统暂停的时间可能落入任意一段。
 
 [开发与复测](development.md)提供构建、回归、长时间采样、签名发布和升级试验命令。

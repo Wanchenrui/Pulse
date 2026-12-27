@@ -42,7 +42,7 @@ internal sealed class BrainEngine : IDisposable
     public bool Logging { get => audit.Logging; set => audit.Logging = value; }
     public bool FreshProcesses { get; set; }
     public static string? Validate(BrainConfig config) => RuleBook.Validate(config);
-    public DecisionTrace[] History() => audit.History();
+    public DecisionTrace[] History(DecisionTrace? sent = null) => audit.History(sent);
 
     /// <summary>Line-1 App.Main entrypoint for the 4-handle --job-keeper process.</summary>
     internal static int RunJobKeeper(string[] args) => JobGovernor.RunJobKeeper(args);
@@ -108,10 +108,10 @@ internal sealed class BrainEngine : IDisposable
         }
     }
 
-    internal void RecordStutterContext(string[] evidence)
+    internal void RecordStutterContext(string[] evidence, FeedbackReplay? replay = null)
     {
         if (evidence.Length == 0) return;
-        audit.Add("USER_CONTEXT", "卡顿时段回看", "反馈前的本机观测，原因待核对", false, evidence);
+        audit.Add("USER_CONTEXT", "卡顿时段回看", "反馈前的本机观测，原因待核对", false, evidence, replay: replay);
     }
 
     public void ProtectLastTarget(string? expectedTarget = null)

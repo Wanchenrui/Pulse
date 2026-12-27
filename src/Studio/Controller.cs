@@ -50,7 +50,7 @@ static partial class Studio
             using var parent = Process.GetProcessById(parentId);
             outbound = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = true };
             inbound = new StreamReader(Console.OpenStandardInput(), Encoding.UTF8);
-            foreach (var file in new[] { "index.html", "studio.css", "studio.js", "charts.js", "workshop.js", "controls.js" })
+            foreach (var file in new[] { "index.html", "studio.css", "studio.js", "charts.js", "workshop.js", "review.js", "controls.js" })
             {
                 using var src = typeof(Studio).Assembly.GetManifestResourceStream("Pulse.web." + file);
                 using var bytes = new MemoryStream();
