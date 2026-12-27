@@ -67,8 +67,8 @@ static unsafe partial class Shell
             $"\nLocked={hidden || protectedScreen || App.Locked || App.Off}\nBounds={rect.L},{rect.T},{rect.W},{rect.H}" +
             $"\nShow={showKey}\nUnlock={expandKey}\nFeedbackHotkey={feedbackKey}\nHorizonState={state}\nPinned={App.Config.Horizon.Pinned}" +
             $"\nDpi={dpiScale:F2}\nSettled={!dirty && !dragging}\nBladeOpen={panelOpen}\nDeviceGen={deviceGen}" +
-            $"\nOverlaySuppressed={protectedScreen}\nPeekVisible={peekShown}\nCapsuleDraws={capsuleDraws}\nPanelDraws={panelDraws}" +
-            $"\nPreparingGraphics={coldResume}\nHandoffDraws={handoffDraws}\nPeekDraws={peekDraws}\nCommits={commits}\nDeferredFrames={backpressure}\nTrayCursorQueries={menuCursorQueries}\nDragSink={dragSink}\nInputMode=Win32Events";
+            $"\nOverlaySuppressed={protectedScreen}\nPeekVisible={peekShown}\nCapsuleDraws={capsuleDraws}\nPanelDraws={panelDraws}\nBitmapSurface={CpuBar}" +
+            $"\nGpuResident={gpuDevice != null}\nPreparingGraphics={coldResume || pendingDevice != null}\nHandoffDraws={handoffDraws}\nPeekDraws={peekDraws}\nCommits={commits}\nDeferredFrames={backpressure}\nTrayCursorQueries={menuCursorQueries}\nDragSink={dragSink}\nInputMode=Win32Events";
     }
 
     public static int Dashboard()
@@ -262,9 +262,11 @@ static unsafe partial class Shell
         due = Math.Min(due, Math.Min(peekUntil, noticeUntil));
         due = Math.Min(due, Math.Min(provisionalUntil, captureUntil));
         due = Math.Min(due, Math.Min(dockUntil, handoffUntil));
-        due = Math.Min(due, wakeUntil);
-        if (!activeMenu && !hidden && !protectedScreen && !App.Locked && !App.Off && !pressPending && !dragging && retryAt == Never)
+        due = Math.Min(due, Math.Min(wakeUntil, coverUntil));
+        if (!activeMenu && !hidden && !protectedScreen && !App.Locked && !App.Off && !peekActive && !pressPending && !dragging && retryAt == Never)
         {
+            if (!overBar) due = Math.Min(due, discardAt);
+            if (!panelOpen) due = Math.Min(due, promoteAt);
             if (!overBar && !panelOpen) due = Math.Min(due, restoreAt);
             if (renderer is Renderer { LastPresentBusy: true } r) due = Math.Min(due, r.RetryDue);
             else if (panelOpen && panelPainter is Renderer dr) due = Math.Min(due, dr.RetryDue);
@@ -273,13 +275,30 @@ static unsafe partial class Shell
         return due;
     }
 
+    internal static long ReportedSample;
+    internal static volatile string StudioOverlay = "hidden";
     public static void Loop()
     {
         nint* handles = stackalloc nint[2];
         Renderer ready = null;
         while (!App.Ending)
         {
-            try { Step(ready); }
+            try
+            {
+                var incoming = App.Latest;
+                Step(ready);
+                // A protected monitor may be on the other side of the desktop.
+                // Tell Studio what happened to this HUD, not a global inference.
+                StudioOverlay = peekShown ? "peek" : shown ? "visible" :
+                    protectedScreen && !hidden ? "avoiding" : "hidden";
+                // The reader posts a notification before the UI thread has
+                // processed visibility. Acknowledge only after that step.
+                if (incoming.Time != 0 && incoming.Time != ReportedSample && ReferenceEquals(incoming, App.Latest))
+                {
+                    Volatile.Write(ref ReportedSample, incoming.Time);
+                    App.Wake();
+                }
+            }
             catch (Exception ex) { RenderFailure(ex); }
             ready = null;
             if (App.Ending) break;
@@ -397,6 +416,9 @@ static unsafe partial class Shell
 
     static void RetryGraphics()
     {
+        bitmapUnavailable = false;
+        gpuRetryAfter = 0;
+        promoteAt = Never;
         UpdateMaterialState(false, true);
         failed = 0; retryAt = Never; dirty = true;
     }
@@ -417,13 +439,29 @@ static unsafe partial class Shell
         if (idle) coldResume = !requestedLite && !TemporaryLite;
         else EndPeek();
         DestroyPanel();
-        renderer?.Dispose(); renderer = null;
-        gpuDevice?.Dispose(); gpuDevice = null;
+        // Retain only the tiny software surface on a long hide. Its private
+        // bitmap can be revealed immediately without recreating WIC/DWrite.
+        if (renderer != bitmapBar) renderer?.Dispose();
+        renderer = null;
+        cachedGpu?.Dispose(); cachedGpu = null;
+        discardAt = Never;
+        if (!idle || bitmapBar is { Compact: false }) DestroyBitmap();
+        ReleaseDevice();
         releaseAt = Never;
     }
 
     static void RenderFailure(Exception ex)
     {
+        if (CpuBar)
+        {
+            bitmapUnavailable = true;
+            CancelRestore();
+            App.Error("静态界面", ex);
+            Retreat();
+            DropGraphics();
+            retryAt = Environment.TickCount64 + 16;
+            return;
+        }
         CancelRestore();
         App.Error("界面绘制", ex);
         UpdateMaterialState(!lite);
@@ -448,14 +486,16 @@ static unsafe partial class Shell
     static void Retreat()
     {
         PauseRestore();
+        EndCover();
+        promoteAt = Never;
         if (pressPending || dragging) EndDrag(false);
         HidePop();
-        if (shown) { ShowWindow(Handle, 0); shown = false; }
+        if (shown) { ShowWindow(BarWindow, 0); shown = false; visibleWindow = 0; }
         if (renderer is Renderer r) r.CancelDeferred();
         expanded = overBar = trackingBar = false;
         hover = -1; hideAt = Never;
         state = HorizonState.Whisper;
-        if (releaseAt == Never && renderer != null) releaseAt = Environment.TickCount64 + 15000;
+        if (releaseAt == Never && (renderer != null || gpuDevice != null)) releaseAt = Environment.TickCount64 + 15000;
     }
 
     static long lastSampleAt;
@@ -495,6 +535,7 @@ static unsafe partial class Shell
         if (now >= retryAt) { retryAt = Never; dirty = true; }
         if (now >= panelReleaseAt) DestroyPanel();
         if (now >= releaseAt) DropGraphics(idle: true);
+        if (now >= coverUntil) EndCover();
         if (now >= handoffUntil) EndHandoff();
         if (now >= noticeUntil) { drawer.Notice = ""; noticeUntil = Never; panelDirty = true; }
         if (now >= peekUntil) FinishPeek();
@@ -553,6 +594,10 @@ static unsafe partial class Shell
         }
 
         releaseAt = Never;
+        var p = c.Profiles[c.Choose(s)];
+        bool allowBitmap = CanUseBitmap(c, p);
+        bool compact = !FullBar(c) && allowBitmap;
+        if (compact && coldResume) CancelRestore();
         if (requestedLite || TemporaryLite)
         {
             if (coldResume) CancelRestore();
@@ -560,13 +605,13 @@ static unsafe partial class Shell
         }
         else if (coldResume) ResumeGraphics(now);
         else SwitchRenderer(false);
+        if (!lite && !coldResume) SelectRenderer(compact, allowBitmap, now);
         if (s.Time != lastSeenTime) { lastSampleAt = now; lastSeenTime = s.Time; }
         bool nextStale = now - lastSampleAt >= 10000;
         if (nextStale != stale) { stale = nextStale; dirty = panelDirty = true; }
         bool full = FullBar(c);
         bool wasFull = state is HorizonState.Clarity or HorizonState.Blade;
         if (full != wasFull) { dirty = true; hover = -1; }
-        var p = c.Profiles[c.Choose(s)];
         if (page != p)
         {
             if (page != null && panelOpen)
@@ -600,12 +645,7 @@ static unsafe partial class Shell
         else if (renderer is Renderer main && main.LastPresentBusy && (main == ready || now >= main.RetryDue))
             Paint(main, frame, true);
         if (renderer is Renderer { LastPresentBusy: true }) return;
-        if (!shown)
-        {
-            ShowWindow(Handle, 4);
-            shown = true;
-            if (handoff != 0) handoffUntil = Environment.TickCount64 + 36;
-        }
+        RevealBar();
         state = full ? panelOpen ? HorizonState.Blade : HorizonState.Clarity : HorizonState.Capsule;
         if (panelOpen) PaintPanel(c, s, ready);
         if (!lite && materialFailures != 0) UpdateMaterialState(false);
@@ -656,18 +696,23 @@ static unsafe partial class Shell
         frame.ReduceMotion = c.ReduceMotion || s.Remote;
         SizeFrame(frame, dpiScale);
         var next = Placement(c, screens[mi], frame.Width, frame.Height, dpiScale);
+        // Fully prepare a redirected bitmap before exposing a larger client
+        // area. WM_PAINT can run synchronously during SetWindowPos.
+        if (CpuBar) Paint(renderer, frame, false);
         bool resized = rect.W != next.W || rect.H != next.H;
-        if (rect.L != next.L || rect.T != next.T || resized || !shown)
+        if (rect.L != next.L || rect.T != next.T || resized || !shown || visibleWindow != Destination)
         {
+            EndCover();
             rect = next;
-            SetWindowPos(Handle, -1, next.L, next.T, next.W, next.H, 0x10);
+            SetWindowPos(Destination, -1, next.L, next.T, next.W, next.H, 0x10);
         }
         int radius = HudGeometry.Px(full ? p.Cut < 0 ? themes.Get(p.Theme).Cut : p.Cut : 13f, dpiScale);
         if (resized || radius != activeRegion)
         {
-            HudRegion.Apply(Handle, rect.W, rect.H, radius);
+            HudRegion.Apply(Destination, rect.W, rect.H, radius);
             activeRegion = radius;
         }
+        if (CpuBar) return;
         renderer ??= NewPainter(Handle);
         if (enter && !frame.ReduceMotion && renderer is Renderer r) r.Enter(frame.BottomAnchored);
         Paint(renderer, frame, false);

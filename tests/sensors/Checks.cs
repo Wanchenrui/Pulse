@@ -227,9 +227,11 @@ internal static partial class Checks
         Console.OutputEncoding=Encoding.UTF8;
         try
         {
+            if(args.Length==2 && args[0]=="--compare-engines" && int.TryParse(args[1],out int rounds) && rounds is >=1 and <=1800)
+                return CompareEngines(rounds);
             if(args.Length>1 && args[0]=="--live" && int.TryParse(args[1],out int seconds) && seconds is >=22 and <=3600)
                 return Live(seconds,args.Contains("--load"),args.Contains("--nvml"),args.Contains("--require-etw"));
-            SharedSensors();PresentListener.TestTimelines(Check);
+            SharedSensors();EngineCounters();PresentListener.TestTimelines(Check);
             Identity();Storage();Wireless();Network();Notifications();LoopbackOnly();HubLoopback();
             Console.WriteLine($"Sensor invariants completed ({count})");
             return 0;

@@ -21,7 +21,7 @@ internal sealed class MediaTracker
     readonly Dictionary<nint,long> hold=new();
     readonly HashSet<int> visible=new(),protectedRoots=new(),decoding=new(),sounding=new(),drawing=new();
     readonly Dictionary<int,int> roots=new(128);
-    readonly Dictionary<int,(nint window,nint monitor)> screens=new(8);
+    readonly Dictionary<int,(nint window,nint monitor,bool moreWindows,bool moreMonitors)> screens=new(8);
     bool ambiguous;
     readonly List<int> safe=new(64),foregroundPresenters=new(8),backgroundPresenters=new(4);
     readonly HashSet<int> activeMedia=new();
@@ -130,14 +130,23 @@ internal sealed class MediaTracker
             // media family on different displays cannot be attributed by PID alone.
             if(screens.TryGetValue(root,out var prior))
             {
-                if(prior.window!=w.Hwnd&&prior.monitor!=w.Monitor)ambiguous=true;
+                // A spanning window can be enumerated as A1, A2, B1. Comparing
+                // B1 to just A1 loses the second display. Remember both facts.
+                prior.moreWindows|=prior.window!=w.Hwnd;
+                prior.moreMonitors|=prior.monitor!=w.Monitor;
+                screens[root]=prior;
             }
-            else screens[root]=(w.Hwnd,w.Monitor);
+            else screens[root]=(w.Hwnd,w.Monitor,false,false);
             decoded|=hardware;audio|=audible;
             s.VideoActive=true;activeMedia.Add(root);
             if(root==fg)s.VideoInFocus=true;
             if(w.Monitor!=0)hold[w.Monitor]=now+9000;
         }
+        // A second browser family with ambiguous windows cannot invalidate a
+        // uniquely identified foreground player. With no such foreground player
+        // only one family is eligible for the separate playback timeline.
+        int selected=s.VideoInFocus?fg:activeMedia.Count==1?SingleOwner():0;
+        ambiguous=screens.TryGetValue(selected,out var owners)&&owners.moreWindows&&owners.moreMonitors;
         if(ambiguous)s.VideoInFocus=false;
         s.MediaPlayback=s.VideoActive;
         s.MediaForeground=s.VideoInFocus;
@@ -155,7 +164,6 @@ internal sealed class MediaTracker
         // observed foreground events enter the scheduler's frame blocks.
         if(s.VideoActive&&!ambiguous&&s.ForegroundPid>0)
         {
-            int selected=s.VideoInFocus?fg:activeMedia.Count==1?SingleOwner():0;
             if(selected>0)
             {
                 foreach(int id in s.DecodePids)if(Root(id,all)==selected)AddBackground(id);
@@ -193,20 +201,30 @@ internal sealed class MediaTracker
     internal void Finish(Sample s,ProcessBook book,Settings config,long now)
     {
         if(book.Ready&&book.Pass!=pass)Resolve(s,book,now);
+        FinishScreens(s,book.All,book.Ready,config,now);
+    }
+
+    internal void FinishScreens(Sample s,Dictionary<int,JobRecord> all,bool ready,Settings config,long now)
+    {
         if(!s.Locked)
         {
+            // Compute this once, before marking a fallback. A single software
+            // player can intersect several monitors. Protect every intersection.
+            bool fallback=!s.VideoActive&&s.Scene=="Media"&&ready&&all.TryGetValue(s.ForegroundPid,out var player)
+                &&!Music(player.Name)&&SceneClassifier.IsPlayerName(player.Name);
+            bool fullBrowser=!s.VideoActive&&s.Scene=="Media"&&ready&&all.TryGetValue(s.ForegroundPid,out var app)
+                &&SceneClassifier.IsBrowser(app.Name);
             foreach(var w in s.Surfaces)
             {
                 if(w.Monitor==0)continue;
                 bool match=w.Pid==s.ForegroundPid;
-                if(config.GamePassThrough && (match&&s.GameForeground||book.Ready&&book.All.TryGetValue(w.Pid,out var row)&&row.IsGame))
+                if(config.GamePassThrough && (match&&s.GameForeground||ready&&all.TryGetValue(w.Pid,out var row)&&row.IsGame))
                     hold[w.Monitor]=now+9000;
                 // Preserve a fallback for unsupported GPU providers and players that render
                 // entirely in software. Never infer a second video from a global counter.
-                if(match&&!s.VideoActive&&s.Scene=="Media"&&book.Ready&&book.All.TryGetValue(w.Pid,out var player)
-                    &&!Music(player.Name)&&(w.Fullscreen&&SceneClassifier.IsBrowser(player.Name)||SceneClassifier.IsPlayerName(player.Name)))
+                if(match&&(fallback||fullBrowser&&w.Fullscreen))
                 {
-                    hold[w.Monitor]=now+4000;
+                    hold[w.Monitor]=Math.Max(hold.GetValueOrDefault(w.Monitor),now+4000);
                     s.VideoActive=s.VideoInFocus=true;s.VideoEvidence="播放器场景推断，缺少独立解码证据";
                 }
             }
@@ -214,7 +232,7 @@ internal sealed class MediaTracker
         // Re-check the frame presenter against the current graph after every scan.
         // A recently inactive or reused PID cannot leave stale media points behind.
         bool verified=s.VideoActive&&!ambiguous&&s.MediaPresenterPid>0&&backgroundPresenters.Contains(s.MediaPresenterPid);
-        if(!verified&&s.VideoInFocus&&s.ForegroundFrames&&s.PresentPid>0&&activeMedia.Contains(Root(s.PresentPid,book.All)))
+        if(!verified&&s.VideoInFocus&&s.ForegroundFrames&&s.PresentPid>0&&activeMedia.Contains(Root(s.PresentPid,all)))
         {
             s.MediaPresenterPid=s.PresentPid;s.MediaFps=s.Fps;s.MediaP99=s.P99;s.MediaChain=s.FrameChain;
         }

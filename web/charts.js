@@ -92,7 +92,8 @@ function plotLines(canvas,w,h,ratio){
   const start=end-Math.max((times.length?end-times[0]:0),5*stepMs());
   const left=6,right=w-(w<360?36:48),x=t=>left+(t-start)/(end-start)*(right-left);
   const y=(j,v)=>(j+1)*lane-11-(lane-22)*Math.max(0,Math.min(v/maxes[j],1));
-  c.font='11px "Segoe UI", "Microsoft YaHei UI", sans-serif';
+  const axisFont=(w<360?11:12)+'px "Segoe UI", "Microsoft YaHei UI", sans-serif';
+  c.font=axisFont;
   c.lineWidth=1;c.fillStyle=ink;c.textBaseline='middle';
   const ticks=Math.max(1,Math.min(Math.floor((right-left)/99),6));
   for(let i=0;i<=ticks;i++){
@@ -100,14 +101,14 @@ function plotLines(canvas,w,h,ratio){
     laneColor(c,grid,i===ticks?1:.7);
     c.beginPath();c.moveTo(X,.5);c.lineTo(X,h-28);c.stroke();
     c.textAlign=i===0?'left':i===ticks?'right':'center';
-    c.globalAlpha=.95;
+    c.globalAlpha=1;
     c.fillText(clock(start+(end-start)*i/ticks),X,h-9);
   }
   const nice=v=>v>=10000?num(v/1000,1)+'k':num(v,v<1?3:1);
   ids.forEach((id,j)=>{
     const max=maxes[j],top=y(j,max),bottom=y(j,0),tone=colors[j];
     c.lineWidth=1;
-    c.globalAlpha=.8;c.fillStyle=ink;c.textAlign='right';
+    c.globalAlpha=1;c.fillStyle=ink;c.textAlign='right';
     c.fillText(nice(max),w-2,top+2);
     c.fillText('0',w-2,bottom-1);
     laneColor(c,grid,.65);
@@ -116,11 +117,11 @@ function plotLines(canvas,w,h,ratio){
     c.beginPath();c.moveTo(left,y(j,max/2));c.lineTo(right,y(j,max/2));c.stroke();c.setLineDash([]);
     const values=series[id]||[];
     if(muted.has(id)||!values.some(finite)){
-      c.globalAlpha=.8;
+      c.globalAlpha=1;
       c.font='12px "Microsoft YaHei UI"';
       c.textAlign='left';c.fillStyle=ink;
       c.fillText(muted.has(id)?'已隐藏':id.startsWith('media')?'暂无播放提交样本':model.frameFields.includes(id)?'暂无前台呈帧样本':id==='cpuTemp'?'未获得可信温度':'暂无读数',left+10,(top+bottom)/2);
-      c.font='11px "Segoe UI", "Microsoft YaHei UI", sans-serif';
+      c.font=axisFont;
       return;
     }
     const fill=c.createLinearGradient(0,top,0,bottom);
@@ -367,7 +368,9 @@ function coreChart(){
 function liveHeading(){
   const s=model.sample,a=aetherOf();
   $('#scene').textContent=s.sceneName||scenes[s.scene]||'识别中';
-  $('#profileName').textContent=(saved.profiles[model.page]?.name||'')+'布局'+(s.overlayProtected?' · 同屏避让':'');
+  const hud=({avoiding:'悬浮条已避让',peek:'临时查看中',hidden:'悬浮条已隐藏',
+    visible:s.overlayProtected?'悬浮条可见':''})[model.overlayState];
+  $('#profileName').textContent=(saved.profiles[model.page]?.name||'')+'布局'+(hud?' · '+hud:'');
   const warn=s.severity>0||s.brainAlert>0;
   $('#health').hidden=!warn&&!paused;
   $('#health').classList.toggle('warn',warn);
@@ -496,7 +499,11 @@ async function replayEvent(index){
 $('#chart').addEventListener('pointermove',e=>{markX=e.offsetX;queueOverlay()});
 $('#chart').addEventListener('pointerleave',()=>{markX=null;queueOverlay()});
 $('#chart').addEventListener('click',e=>selectPoint(selectedAt(e.offsetX)));
-$('#chart').addEventListener('keydown',e=>{
+document.addEventListener('keydown',e=>{
+  // Pause, group and event buttons can own focus while a point is pinned.
+  if(tab!==0||!model||(!paused&&e.target!==$('#chart'))||e.defaultPrevented||
+     e.altKey||e.ctrlKey||e.metaKey||e.isComposing||$('#confirm').open||
+     e.target.closest('input,select,textarea,[contenteditable]'))return;
   if(e.key==='Escape'){e.preventDefault();pause(false)}
   if(e.key==='ArrowLeft'||e.key==='ArrowRight'){
     e.preventDefault();selectPoint(activeSample()+(e.key==='ArrowLeft'?-1:1));

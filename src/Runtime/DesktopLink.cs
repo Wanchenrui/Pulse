@@ -23,8 +23,8 @@ internal sealed class PulseSnapshot
 internal sealed class HudReport
 {
     public int StudioPid;
-    public long StudioBirth,Draws,DrawTicks,LastDraw;
-    public string Status="";
+    public long StudioBirth,Draws,DrawTicks,LastDraw,ObservedSample;
+    public string Status="",Overlay="";
     public bool Locked,Off;
 }
 
@@ -49,6 +49,23 @@ internal sealed class DesktopLink:IDisposable
     readonly int peer;
     volatile bool stopping;
     internal volatile HudReport Hud=new();
+    readonly object reportReady=new();
+    // Bounded wait on the diagnostic file writer only. The sampler, HUD and
+    // control loop never wait for another process to update a runtime log.
+    internal HudReport ForLog(long sampleTime)
+    {
+        if(Hud.ObservedSample>=sampleTime||App.Ending||stopping)return Hud;
+        lock(reportReady)
+        {
+            long end=Environment.TickCount64+35;
+            while(Hud.ObservedSample<sampleTime&&!App.Ending&&!stopping)
+            {
+                long left=end-Environment.TickCount64;
+                if(left<=0||!Monitor.Wait(reportReady,(int)left))break;
+            }
+            return Hud;
+        }
+    }
     internal volatile bool Elevated;
     internal volatile DecisionTrace[] Audit=[];
     int focusChanged,sampleChanged,settingsChanged,reportChanged,outstanding;
@@ -150,7 +167,7 @@ internal sealed class DesktopLink:IDisposable
         if(s==null||s.Time==0||tick==lastTick)return;
         lastTick=tick;
         var packet=new PulseSnapshot{Value=s,Elevated=App.DaemonElevated,Tick=tick,Elapsed=App.TickMs,TotalCpu=App.TotalCpu,
-            Epoch=s.FrameEpoch,Chain=s.FrameChain,MediaChain=s.MediaChain,Warning=App.ErrorText,Hidden=Array.ConvertAll(s.ProtectedMonitors,x=>(long)x)};
+            Epoch=s.FrameEpoch,Chain=s.FrameChain,MediaChain=s.MediaChain,Warning=App.Storage.Paused?App.Storage.Notice:App.ErrorText,Hidden=Array.ConvertAll(s.ProtectedMonitors,x=>(long)x)};
         byte[] payload=JsonSerializer.SerializeToUtf8Bytes(packet,Json.Default.PulseSnapshot);
         if(Shared.TrySnapshot(payload))await Packet(Kind.Frame).ConfigureAwait(false);
         else await Packet(Kind.Activity,payload).ConfigureAwait(false);
@@ -175,8 +192,8 @@ internal sealed class DesktopLink:IDisposable
     ValueTask WriteReport()
     {
         App.Bus.GetStudioChild(out int studio,out long birth);
-        var report=new HudReport{StudioPid=studio,StudioBirth=birth,Draws=Shell.Draws,DrawTicks=Shell.DrawTicks,LastDraw=Shell.LastDraw,
-            Status=Shell.Status(),Locked=App.Locked,Off=App.Off};
+        var report=new HudReport{ObservedSample=Volatile.Read(ref Shell.ReportedSample),StudioPid=studio,StudioBirth=birth,Draws=Shell.Draws,DrawTicks=Shell.DrawTicks,LastDraw=Shell.LastDraw,
+            Status=Shell.Status(),Overlay=Shell.StudioOverlay,Locked=App.Locked,Off=App.Off};
         return Packet(Kind.Report,JsonSerializer.SerializeToUtf8Bytes(report,Json.Default.HudReport));
     }
     async Task Write()
@@ -239,13 +256,13 @@ internal sealed class DesktopLink:IDisposable
         if(Shared.Read(SharedTelemetry.Fast,out FastTelemetryPlane fast))App.Bus.Plane1Fast.Publish(in fast);
         if(Shared.Read(SharedTelemetry.Sensors,out SensorTelemetryPlane slow))App.Bus.Plane2Sensors.Publish(in slow);
         if(Shared.Read(SharedTelemetry.Brain,out BrainTelemetryPlane brain))App.Bus.Plane4Brain.Publish(in brain);
-        if(!string.IsNullOrEmpty(packet.Warning))App.ErrorText=packet.Warning;
+        App.PeerWarning=packet.Warning??"";
         lock(App.Gate)
         {
             App.Board.Push(s);App.LastGame.Push(s,App.Config.Logging);
             App.TickMs=packet.Elapsed;App.TickCount=packet.Tick;App.TotalCpu=packet.TotalCpu;App.Latest=s;
         }
-        Shell.Notify();Report();
+        Shell.Notify();
     }
     void ReceiveUi(Kind type,ReadOnlySpan<byte> payload)
     {
@@ -266,7 +283,7 @@ internal sealed class DesktopLink:IDisposable
                     else if(DesktopLaunch.SameInstall(status.StudioPid,out long birth)&&birth==status.StudioBirth)
                         App.Bus.SetStudioChild(status.StudioPid,birth);
                 }
-                Hud=status;
+                lock(reportReady){Hud=status;Monitor.PulseAll(reportReady);}
                 if(App.Locked!=status.Locked||App.Off!=status.Off)
                 {App.Locked=status.Locked;App.Off=status.Off;App.Wake();}
                 break;

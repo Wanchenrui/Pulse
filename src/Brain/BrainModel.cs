@@ -12,6 +12,7 @@ partial class Sample
     public double WorkerCores = double.NaN, WorkerMiB = double.NaN, TopCpuPct = double.NaN;
     public bool GamePresent, GameForeground, Paused, InvalidContext;
     internal FrameEvidence Evidence;
+    internal long FrameSampleQpc, FramePublishQpc;
     internal bool ComparableFrames => !InvalidContext && !Locked && !IsLoadingScreen && ForegroundFrames
         && FrameCount >= 20 && Evidence == FrameEvidence.Valid && double.IsFinite(Low) && Low > 0;
 

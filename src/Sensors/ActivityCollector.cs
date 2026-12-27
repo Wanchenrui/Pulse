@@ -19,7 +19,7 @@ internal sealed record GpuActivity(int[] Decode, int[] Encode, int[] Compute, in
 /// instance actually ran during the last period. This never opens app/driver handles.
 /// GPU Process Memory, per-packet network tracing and command-line scans aren't required.
 /// </summary>
-internal sealed unsafe class ActivityCollector : IDisposable
+internal sealed unsafe partial class ActivityCollector : IDisposable
 {
     [DllImport("pdh.dll", ExactSpelling=true)] static extern uint PdhOpenQueryW(nint source,nuint id,out nint query);
     [DllImport("pdh.dll", CharSet=CharSet.Unicode, ExactSpelling=true)] static extern uint PdhAddEnglishCounterW(nint query,string path,nuint id,out nint handle);
@@ -66,23 +66,50 @@ internal sealed unsafe class ActivityCollector : IDisposable
     GpuActivity Miss(long now)
     {
         if(++errors>=3){Dispose();next=now+30000;}
-        return GpuActivity.Empty;
+        return recent=GpuActivity.Empty;
+    }
+    void Count(Work kind,int pid,double value,ref double decoder,ref double encoder)
+    {
+        switch(kind)
+        {
+            case Work.Decode: decoder+=value;Add(dec,pid); break;
+            case Work.Encode: encoder+=value;Add(enc,pid);break;
+            case Work.Compute: if(value>=1)Add(comp,pid); break;
+            case Work.Render: if(value>=0.08)Add(render,pid);break;
+        }
+    }
+    GpuActivity Finish(long now,double decoder,double encoder)
+    {
+        errors=0;
+        return recent=new(Freeze(dec,recent.Decode),Freeze(enc,recent.Encode),Freeze(comp,recent.Compute),
+                          Freeze(render,recent.Render),Math.Min(100,decoder),Math.Min(100,encoder),now);
     }
     internal GpuActivity Read(long now)
     {
-        if(now<next)return recent.Stamp>0&&now-recent.Stamp<=3000?recent:GpuActivity.Empty;
+        if(now<next)return recent.Stamp>0&&now-recent.Stamp is >=0 and <=3000?recent:GpuActivity.Empty;
         next=now+850;
+        if(block==null)
+        {
+            capacity=192*1024;
+            block=(byte*)NativeMemory.Alloc((nuint)capacity);
+        }
+        if(!preferPdh)
+        {
+            if(TryEngines(now,out var direct))return direct;
+            // On an unsupported provider, stop the raw query before opening PDH.
+            // Do not carry rates across the two sources or retry at every tick.
+            CloseEngines();
+            preferPdh=true;
+        }
         if(query==0)
         {
             if(PdhOpenQueryW(0,0,out query)!=0||query==0||
                PdhAddEnglishCounterW(query,@"\GPU Engine(*)\Utilization Percentage",0,out engine)!=0||engine==0)
             {Dispose();next=now+30000;return GpuActivity.Empty;}
-            capacity=192*1024;
-            block=(byte*)NativeMemory.Alloc((nuint)capacity);
         }
         if(PdhCollectQueryData(query)!=0)return Miss(now);
         long interval=now-lastCollect;lastCollect=now;
-        if(!warm||interval>4500||interval<200){warm=true;return GpuActivity.Empty;}
+        if(!warm||interval>4500||interval<200){warm=true;return recent=GpuActivity.Empty;}
         int n=capacity;
         uint status=PdhGetFormattedCounterArrayW(engine,0x8200,ref n,out int count,block);
         if(status==MoreData&&n>capacity&&n<=Limit)
@@ -107,21 +134,14 @@ internal sealed unsafe class ActivityCollector : IDisposable
             var src=new ReadOnlySpan<char>(item.Name,Math.Min(300,(int)((block+n-(byte*)item.Name)/2)));
             int end=src.IndexOf('\0');
             if(end<0)continue;
-            switch(Parse(src[..end],out int pid))
-            {
-                case Work.Decode: decoder+=item.Value;Add(dec,pid); break;
-                case Work.Encode: encoder+=item.Value;Add(enc,pid); break;
-                case Work.Compute: if(item.Value>=1)Add(comp,pid); break;
-                case Work.Render: if(item.Value>=0.08)Add(render,pid); break;
-            }
+            Count(Parse(src[..end],out int pid),pid,item.Value,ref decoder,ref encoder);
         }
         if(!valid)return Miss(now);
-        errors=0;
-        return recent=new(Freeze(dec,recent.Decode),Freeze(enc,recent.Encode),Freeze(comp,recent.Compute),
-                          Freeze(render,recent.Render),Math.Min(100,decoder),Math.Min(100,encoder),now);
+        return Finish(now,decoder,encoder);
     }
     public void Dispose()
     {
+        CloseEngines();
         if(query!=0)PdhCloseQuery(query);
         query=engine=0;warm=false;lastCollect=0;errors=0;next=0;
         NativeMemory.Free(block);block=null;capacity=0;recent=GpuActivity.Empty;

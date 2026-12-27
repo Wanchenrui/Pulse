@@ -233,11 +233,14 @@ function slots(){
   $('#add').disabled=p.slots.length>=18;
   preview();
 }
+function layoutStatus(){
+  $('#layoutStatus').textContent='生效中 · '+saved.profiles[model.page].name+(saved.auto?' · 按场景切换':' · 固定布局');
+}
 function workshop(){
   const c=config,p=c.profiles[page],h=c.horizon,base='profiles.'+page+'.';
   const active=themeId(p.theme),t=model.themes[active];
   segment($('#profiles'),c.profiles.map(x=>x.name),page,'data-profile');
-  $('#layoutStatus').textContent='生效中 · '+saved.profiles[model.page].name+(saved.auto?' · 按场景切换':' · 固定布局');
+  layoutStatus();
   $('#themes').innerHTML=Object.entries(themes).map(([id,name])=>{
     const m=model.themes[id];
     return '<button data-theme="'+id+'" aria-pressed="'+(id===active)+'" class="theme '+(id===active?'sel':'')+
@@ -313,7 +316,10 @@ $('#workshop').addEventListener('click',e=>{
   }
   const d=el.dataset;
   if(d.profile!=null){page=+d.profile;selected=0;workshop();return}
-  if(d.theme){p.theme=d.theme;p.opacity=p.cut=p.refraction=-1;workshop();mark();return}
+  if(d.theme){
+    if(d.theme===themeId(p.theme))return;
+    p.theme=d.theme;p.opacity=p.cut=p.refraction=-1;workshop();mark();return;
+  }
   if(d.slot!=null||d.edit!=null){
     selected=+(d.slot??d.edit);slots();
     $('.slot.active').scrollIntoView({block:'nearest'});return;

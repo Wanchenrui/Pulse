@@ -161,6 +161,7 @@ static partial class Studio
             if (view != 0) w.WriteNumber("updateView", view);
             w.WriteNumber("page", config.Choose(s));
             w.WriteNumber("revision", config.Revision);
+            w.WriteString("overlayState", Shell.StudioOverlay);
             w.WritePropertyName("sample"); JsonSerializer.Serialize(w, s, Json.Default.Sample);
             WriteAetherTelemetry(w, s);
             long eventId = events.Length > 0 ? events[0].Record : 0L;

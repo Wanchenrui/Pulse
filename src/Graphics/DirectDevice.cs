@@ -184,14 +184,21 @@ internal sealed unsafe class GraphicsDeviceContext : IDisposable
     internal void Copy(nint to, nint from) =>
         ((delegate* unmanaged[Stdcall]<nint, nint, nint, void>)V(Immediate, 47))(Immediate, to, from);
 
-    public void Dispose()
+    // All renderers and their HWND-bound targets must be gone first. D2D,
+    // DirectWrite and the composition tree stay on their owner thread. The
+    // remaining, unused D3D pair can then be returned to the serial worker.
+    internal void ReleaseUiObjects()
     {
-        if (IsDisposed) return;
-        IsDisposed = true;
         Release(ref Composition);
         Release(ref D2d);
         Release(ref DWrite);
         Release(ref Dxgi);
+    }
+    public void Dispose()
+    {
+        if (IsDisposed) return;
+        IsDisposed = true;
+        ReleaseUiObjects();
         Release(ref Immediate);
         Release(ref D3d);
     }
@@ -199,7 +206,7 @@ internal sealed unsafe class GraphicsDeviceContext : IDisposable
 
 // Narrow Win64 COM surface, matched against d3d11.h, d2d1_1.h, dxgi1_2.h and dcomp.h.
 // All interfaces are owned by the UI thread. No RCWs, type libraries, WPF or GDI+.
-internal sealed unsafe partial class Renderer : WidgetPainter
+internal sealed unsafe partial class Renderer : VectorPainter
 {
     [DllImport("kernel32.dll"), DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     private static extern bool CloseHandle(nint handle);
@@ -210,11 +217,11 @@ internal sealed unsafe partial class Renderer : WidgetPainter
     // Thin aliases preserve RenderPreview.cs and Probe.cs untouched.
     private nint d3d => device.D3d;
     private nint immediate => device.Immediate;
-    private nint dwrite => device.DWrite;
+    protected override nint dwrite => device.DWrite;
+    protected override void MarkLost(int hr) => device.MarkDeviceLost(hr);
     private nint composition => device.Composition;
     private const int Bgra8 = GraphicsDeviceContext.Bgra8;
 
-    private nint context, brush;
     private nint target, visual, fade, waitable;
     internal nint chain, backBuffer, canvas;
     private nint bitmap, material;
@@ -236,11 +243,7 @@ internal sealed unsafe partial class Renderer : WidgetPainter
     internal bool LastPresentBusy { get; private set; }
     internal nint FrameLatencyWaitable => waitable;
 
-    private static nint V(nint p, int slot) => GraphicsDeviceContext.V(p, slot);
-    private static void Check(int hr, string call) => GraphicsDeviceContext.Check(hr, call);
-    private static void Release(ref nint p) => GraphicsDeviceContext.Release(ref p);
     private static nint Query(nint obj, Guid iid) => GraphicsDeviceContext.Query(obj, iid);
-    private static nint Create(nint obj, int slot, string api) => GraphicsDeviceContext.Create(obj, slot, api);
     private static void Put(nint obj, int slot, nint value, string api) => GraphicsDeviceContext.Put(obj, slot, value, api);
     private nint Texture(int w, int h, int format, int bind, bool staging = false) => device.Texture(w, h, format, bind, staging);
     private void Upload(nint resource, void* data, int pitch) => device.Upload(resource, data, pitch);
@@ -259,10 +262,7 @@ internal sealed unsafe partial class Renderer : WidgetPainter
             nint p = 0;
             Check(((delegate* unmanaged[Stdcall]<nint, int, nint*, int>)V(device.D2d, 4))(device.D2d, 0, &p), "CreateDeviceContext");
             context = p;
-            ((delegate* unmanaged[Stdcall]<nint, int, void>)V(context, 34))(context, 2); // grayscale alpha text
-            Vector4 white = Vector4.One;
-            Check(((delegate* unmanaged[Stdcall]<nint, Vector4*, nint, nint*, int>)V(context, 8))(context, &white, 0, &p), "CreateSolidColorBrush");
-            brush = p;
+            InitBrush();
             if (hwnd != 0)
             {
                 if (composition == 0)

@@ -47,7 +47,9 @@ sealed class GameHistory
                 }
             }
             File.Move(temporary,path,true);saved=last;retryAt=0;
-        }catch(Exception ex){retryAt=s.Time+60000;App.Error("保存游戏回放",ex);}
+        }
+        catch(IOException ex) when(RecordingSpace.Full(ex)){retryAt=s.Time+60000;throw;}
+        catch(Exception ex){retryAt=s.Time+60000;App.Error("保存游戏回放",ex);}
     }
     static GameHistory Restore(long floor){
         try{

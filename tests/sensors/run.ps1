@@ -4,7 +4,8 @@ param(
     [switch] $FullGpu,
     [switch] $RequireEtw,
     [string] $ToolRoot = $env:PULSE_TOOL_ROOT,
-    [ValidateRange(0, 3600)] [int] $Seconds = 0
+    [ValidateRange(0, 3600)] [int] $Seconds = 0,
+    [ValidateRange(0, 1800)] [int] $CompareEngines = 0
 )
 $ErrorActionPreference = 'Stop'
 $pulseRoot = [IO.Path]::GetFullPath("$PSScriptRoot\..\..")
@@ -45,6 +46,10 @@ try {
     $exe = "$run\native\SensorTests.exe"
     & $exe | Tee-Object -FilePath "$run\checks.txt"
     if ($LASTEXITCODE -ne 0) { throw 'Sensor invariants failed' }
+    if ($CompareEngines -gt 0) {
+        & $exe --compare-engines $CompareEngines | Tee-Object -FilePath "$run\engines.txt"
+        if ($LASTEXITCODE -ne 0) { throw 'GPU Engine comparison failed' }
+    }
     if ($Live -or $RequireEtw -or $Load -or $FullGpu -or $Seconds -gt 0) {
         $length = [Math]::Max(22,$Seconds)
         $arguments = @('--live', $length)

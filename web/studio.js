@@ -263,6 +263,7 @@ async function reconcile(merge){
 
 function go(i){
   if(i===tab)return;
+  if((i===1||i===2)&&updateInProgress())return toast('更新中。可在“版本更新”取消下载，或等安装完成后再修改设置。');
   if(tab===0&&paused)pause(false);
   tab=i;
   $('#toast').hidden=true;
@@ -310,7 +311,10 @@ function accept(update){
     if(!['rows','reset','sample','aether'].includes(name))model[name]=value;
   liveSample=model.sample;liveAether=model.aether;
   if(!paused&&!archive)series=model.series;
-  if(current!==model.page)syncTheme();
+  if(current!==model.page){
+    syncTheme();
+    if(tab===1)layoutStatus();
+  }
   online();checkConfig();requestedPage(update.updateView);
   if(document.hidden)return;
   if(waitingForFirstSample&&model.tick>0&&tab===4&&!versionPending&&!updateInProgress())readVersion();
@@ -363,8 +367,9 @@ async function connect(){
   }catch(e){
     if(stopped||generation!==streamSequence)return;
     clearTimeout(streamWatch);
-    const retry=reconnects<5&&!updateInProgress()&&!document.hidden;
-    const message=updateInProgress()?'正在更新。请在重启后从托盘重新打开控制台。':
+    const installing=versionInfo?.state==='installing';
+    const retry=reconnects<5&&!installing&&!document.hidden;
+    const message=installing?'正在安装。请在重启后从托盘重新打开控制台。':
       retry?'连接中断，正在尝试恢复…':'连接已中断，请重试或从托盘重新打开控制台。';
     fault(new Error(message));
     if(retry)streamTimer=setTimeout(connect,Math.min(8000,500*2**reconnects++));
@@ -420,7 +425,8 @@ window.addEventListener('pageshow',e=>{if(e.persisted){stopped=false;connect()}}
 document.addEventListener('visibilitychange',()=>{
   if(!key||stopped)return;
   if(document.hidden){api('hide').catch(()=>{});return}
-  api('wake').then(()=>{if(!connected)connect();if(tab===4)readVersion()}).catch(()=>connect());
+  api('wake').then(()=>{if(!connected)connect()}).catch(()=>connect());
+  if(tab===4||updateInProgress())readVersion();
 });
 document.addEventListener('keydown',e=>{
   if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='s'&&!e.altKey){
@@ -431,7 +437,12 @@ document.addEventListener('keydown',e=>{
 document.addEventListener('click',async e=>{
   const el=e.target.closest('button');
   if(!el||el.disabled)return;
-  if(el.id==='retry'){reconnects=0;if(model)connect();else init();return}
+  if(el.id==='retry'){
+    reconnects=0;
+    if(model){connect();if(tab===4||updateInProgress())readVersion()}
+    else init();
+    return;
+  }
   if(!model)return;
   if(el.dataset.tab!=null){go(+el.dataset.tab);return}
   if(el.dataset.open!=null){go(+el.dataset.open);return}

@@ -110,7 +110,7 @@ async function feedback(button){
   controls.forEach(el=>{el.disabled=true;el.dataset.busy='1'});
   try{
     await api(report?'stutter':'protect '+id);
-    toast(report?'已提交卡顿反馈，正在撤回让路并暂停 30 分钟。':'已提交 '+target+' 的豁免请求。');
+    toast(report?'正在撤回让路并暂停 30 分钟，可在「决策记录」回看近期采样。':'已提交 '+target+' 的豁免请求。');
     if(tab===3)setTimeout(()=>refreshAudit(true),900);
   }catch(e){toast(e.message)}
   finally{setTimeout(()=>{
@@ -132,6 +132,12 @@ document.addEventListener('input',e=>{
   if(el.type==='range')el.nextElementSibling.value=formatMaterial(last,v);
   if(last==='peekKey')config.horizon.singleKeyPeek=v!=='None';
   if(last==='page')config.auto=false;
+  if(tab===1&&last==='name'){
+    // A change on blur can run between mouse-down and mouse-up. Replacing
+    // the profile buttons there loses the very click that ended the edit.
+    $('#profiles [data-profile="'+page+'"]').textContent=v;
+    $('[data-path="page"]').options[page].text=v;
+  }
   if(last==='jobGovernor')config.brain.allowJobAssignment=v;
   if(last==='metric'&&thresholds[v])[,obj.threshold,obj.release]=thresholds[v];
   mark();
@@ -151,10 +157,6 @@ document.addEventListener('change',e=>{
   const name=el.dataset.path.split('.').at(-1);
   if(tab===2&&['dryRun','metric','learning'].includes(name))rules();
   if(tab===1&&['page','dock','monitor'].includes(name))workshop();
-  if(tab===1&&name==='name'){
-    segment($('#profiles'),config.profiles.map(x=>x.name),page,'data-profile');
-    $('[data-path="page"]').options[page].text=config.profiles[page].name;
-  }
 });
 document.addEventListener('click',async e=>{
   const el=e.target.closest('button');
@@ -163,6 +165,7 @@ document.addEventListener('click',async e=>{
   if(hasOwn(d,'report')||hasOwn(d,'protect')){await feedback(el);return}
   if(d.delete!=null){config.brain.rules.splice(+d.delete,1);rules();mark();return}
   if(d.exempt!=null){
+    if(updateInProgress())return toast('更新中。请等安装完成或取消下载后再修改豁免名单。');
     if(dirty)return toast('请先处理未应用的修改，再添加豁免');
     const exe=history[+d.exempt]?.target;
     if(!exe)return;
@@ -190,21 +193,26 @@ document.addEventListener('click',async e=>{
       break;
     }
     case 'resetLearning':await resetLearning(el);break;
+    case 'refreshVersion':await readVersion();break;
     case 'checkUpdate':await readVersion('checkupdate');break;
     case 'installUpdate':await installUpdate();break;
     case 'cancelUpdate':await readVersion('cancelupdate');break;
   }
 });
 
-let versionInfo=null,versionTimer=0,versionPending=false;
+let versionInfo=null,versionTimer=0,versionPending='',versionSequence=0,versionFailures=0,awaitingUpgrade=false;
 function updateInProgress(){
-  return ['downloading','installing'].includes(versionInfo?.state);
+  return awaitingUpgrade||['downloading','installing'].includes(versionInfo?.state);
 }
 function installAllowed(info){
   return !!(info?.enabled&&(info.canInstall??info.enabled)&&info.state==='available'&&info.latest);
 }
 function showVersion(info){
+  const leftInstaller=versionInfo?.state==='installing'&&info.state!=='installing';
   versionInfo=info;
+  if(leftInstaller&&!connected&&!document.hidden)connect();
+  versionFailures=0;awaitingUpgrade=false;
+  $('#refreshVersion').hidden=true;
   const busy=['checking','downloading','installing'].includes(info.state);
   const available=info.state==='available'&&!!info.latest;
   const canInstall=installAllowed(info);
@@ -217,7 +225,8 @@ function showVersion(info){
   $('#cancelUpdate').hidden=info.state!=='downloading';
   $('#installUpdate').disabled=!canInstall;
   $('#releaseTitle').textContent='版本说明'+(info.latest&&info.state!=='idle'?' · v'+String(info.latest).replace(/^v/,''):'');
-  $('#releaseNotes').textContent=info.notes||(info.enabled?'这里只在你主动检查时访问 GitHub。':'此环境未启用在线更新。');
+  const notes=info.notes||(info.enabled?'这里只在你主动检查时访问 GitHub。':'此环境未启用在线更新。');
+  if($('#releaseNotes').textContent!==notes)$('#releaseNotes').textContent=notes;
   try{
     const url=new URL(info.url);
     if(url.protocol!=='https:'||url.host!=='github.com'||url.username||url.password||
@@ -233,25 +242,42 @@ function showVersion(info){
   if(busy&&!document.hidden&&(tab===4||updateInProgress()))versionTimer=setTimeout(()=>readVersion(),750);
 }
 async function readVersion(cmd='version'){
-  if(stopped||versionPending)return;
-  const waitingForFirstSample=!model.tick;
-  clearTimeout(versionTimer);versionPending=true;
-  $('#cancelUpdate').disabled=$('#checkUpdate').disabled=$('#installUpdate').disabled=true;
-  try{showVersion(await api(cmd))}
-  catch(e){
-    $('#updateMessage').textContent=updateInProgress()?'更新期间连接已中断。重启后请重新打开控制台，确认版本。':e.message;
+  const cancel=cmd==='cancelupdate',upgrade=cmd.startsWith('upgrade ');
+  // A confirmed action can overtake a slow, read-only status request. Never
+  // replay a command, and never let a late status overwrite the newer reply.
+  if(stopped||versionPending&&!((cancel||upgrade)&&versionPending==='version'))return;
+  if(cancel&&versionInfo?.state!=='downloading')return;
+  const waitingForFirstSample=!model.tick,request=++versionSequence;
+  clearTimeout(versionTimer);versionPending=cmd;
+  if(upgrade)awaitingUpgrade=true;
+  $('#cancelUpdate').disabled=cancel;
+  $('#refreshVersion').disabled=$('#checkUpdate').disabled=$('#installUpdate').disabled=true;
+  try{
+    const info=await api(cmd);
+    if(request===versionSequence)showVersion(info);
+  }catch(e){
+    if(request!==versionSequence)return;
+    const retry=++versionFailures<=4&&!document.hidden&&(tab===4||updateInProgress());
+    const reason=cancel?'暂未确认取消，请核对下载进度。':
+      versionInfo?.state==='installing'?'安装期间连接中断。重启后请从托盘重新打开控制台。':
+      updateInProgress()?'暂时无法读取下载状态。':e.message;
+    $('#updateMessage').textContent=reason+(retry?' 正在尝试恢复…':'');
     $('#updateMessage').classList.add('warn');
-    $('#checkUpdate').disabled=false;
+    $('#refreshVersion').hidden=retry;
+    $('#checkUpdate').disabled=true;
     $('#installUpdate').hidden=true;
+    if(retry)versionTimer=setTimeout(()=>readVersion(),750*2**(versionFailures-1));
   }finally{
-    versionPending=false;
-    $('#cancelUpdate').disabled=false;
-    // A first sample may arrive while a pre-start response is in flight.
-    if(waitingForFirstSample&&model.tick>0&&tab===4&&!document.hidden&&!updateInProgress())readVersion();
+    if(request===versionSequence){
+      versionPending='';
+      $('#cancelUpdate').disabled=$('#refreshVersion').disabled=false;
+      // A first sample may arrive while a pre-start response is in flight.
+      if(waitingForFirstSample&&model.tick>0&&tab===4&&!document.hidden&&!updateInProgress()&&!versionFailures)readVersion();
+    }
   }
 }
 async function installUpdate(){
-  if(!installAllowed(versionInfo)||versionPending)return;
+  if(!installAllowed(versionInfo)||versionPending||versionFailures||updateInProgress())return;
   if(dirty||saving)return toast('请先应用或撤销草稿，再更新。');
   const target=versionInfo.latest;
   const ok=await ask('确认从 GitHub 下载并安装 '+target+'？\n\nPulse 会短暂退出并重启，当前控制台连接可能中断。请避开游戏或直播的关键时段。',

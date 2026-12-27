@@ -7,6 +7,7 @@ param(
     [switch]$Jit,
     [switch]$BuildOnly,
     [switch]$Residency,
+    [switch]$Idle,
     [switch]$Previews
 )
 $ErrorActionPreference='Stop'
@@ -113,7 +114,7 @@ try{
     }
     if($Suite -in 'all','shell'){
         Build-PulseProbe 'shell'
-        $mode=if($Residency){'residency'}else{'interaction'}
+        $mode=if($Residency){'residency'}elseif($Idle){'idle'}elseif($Previews -and $Suite -eq 'shell'){'visual'}else{'interaction'}
         Invoke-PulseProbe 'shell' $mode
     }
 }finally{

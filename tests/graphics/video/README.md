@@ -23,3 +23,20 @@
 - `run-N.json` 保留每个 `requestVideoFrameCallback` 的间隔、提交间隔、预计显示时间差、媒体时间差、处理耗时与累计提交帧数的差。按 `columns` 对应 `rows`。分位数按最近秩统计。回调遗漏和媒体丢帧需要分开观察。
 - `foregroundSame` 只表示每轮开始和结束两次读取的前台窗口句柄相同，不能保证中途未切换。脚本不读取标题、其他应用页面或浏览器用户配置。汇总中包含 Pulse 进程号、版本及 CPU 累计时间，若要公开原始结果，请先检查这些字段。
 - 测试期间若发生等待、跳转、可见性变化，或新旧实例同时运行，请在结果中单独说明。比较时也要尽量保持其他负载相近。
+
+## 模拟直播分段与复缓冲
+
+先按上面的步骤生成 `pattern.mp4`。在相同环境中运行以下命令，`$folder` 指向存放原文件的目录。
+
+```powershell
+$edge = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Microsoft\Edge\Application\msedge.exe'
+$ffmpeg = (Get-Command ffmpeg -CommandType Application).Source
+$folder = Join-Path $PWD '..\..\..\.build\graphics\video'
+node .\stream.cjs $edge $ffmpeg $folder candidate 3
+```
+
+脚本用 FFmpeg 直接封装原有 H.264 流，再用 Media Source Extensions 喂入 12 个约两秒的片段。Playwright 在内存中提供所有页面和片段，浏览器上下文离线。不会启动对外服务。每轮重新启动无界面 Edge，统计视频时间 3 到 21 秒的提交间隔与丢帧。
+
+先做三次连续播放，然后在对照轮延迟提供第六段。缓冲耗尽后应出现 `waiting` 事件、明显变长的提交间隔和恢复播放的 `playing` 事件。`state` 数组各项为事件、测试经过的毫秒数、媒体时间毫秒数。`segments` 包含序号、完成追加时刻、播放位置和缓存末端。`submission.over100` 记录超过 100 毫秒的回调所见提交间隔次数。浏览器漏回调也可能增大间隔。
+
+`PASS` 核验素材、播放完成与人为断供均可观测，连续播放的丢帧、等待和帧间隔需要独立检查。这项测试不包含实际网络、直播转码、音频或桌面叠加层，不用于宣称直播零卡顿。

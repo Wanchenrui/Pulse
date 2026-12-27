@@ -57,9 +57,12 @@ internal static partial class Regression
         bus.NextForegroundEpoch();
         using var sched=new HybridJobScheduler(folder,audit);
         sched.AttachBus(bus);
-        Check(!sched.SustainedStutter(true,1,1000) && !sched.SustainedStutter(true,1,2000) &&
-              sched.SustainedStutter(true,1,3000),"governor needs three consecutive eligible samples");
-        Check(!sched.SustainedStutter(true,2,4000) && !sched.SustainedStutter(true,2,8500),
+        var governor=new SlowFrameRun();
+        bool Slow(ulong epoch,long now)=>governor.Update(sample,
+            new ContextIdentity(sample.ForegroundPid,500L,epoch,20UL,ThermalStage.Normal,true,false),now,true);
+        Check(!Slow(1,1000) && !Slow(1,2000) && !Slow(1,3000) && !Slow(1,4000) && Slow(1,5000),
+              "governor needs sustained pressure in non-overlapping frame windows");
+        Check(!Slow(2,6000) && !Slow(2,10500),
              "focus transition and timing gap invalidate old pressure");
         // Deliberately do not acquire process-writing authority. All leases are unresolvable fixtures.
         var type=typeof(HybridJobScheduler);

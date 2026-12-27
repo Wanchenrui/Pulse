@@ -4,8 +4,27 @@ using System.Numerics;
 
 namespace Pulse;
 
-internal sealed unsafe partial class Renderer
+// Same DirectWrite layouts, grayscale glyph rasterization, typography and
+// geometry for the D2D CPU bitmap and D2D GPU surface.
+internal abstract unsafe class VectorPainter : WidgetPainter
 {
+    protected VectorPainter(nint hwnd) : base(hwnd) { }
+    protected abstract nint dwrite { get; }
+    protected nint context, brush;
+    protected static nint V(nint p, int slot) => GraphicsDeviceContext.V(p, slot);
+    protected static void Check(int hr, string call) => GraphicsDeviceContext.Check(hr, call);
+    protected static void Release(ref nint p) => GraphicsDeviceContext.Release(ref p);
+    protected static nint Create(nint obj, int slot, string api) => GraphicsDeviceContext.Create(obj, slot, api);
+    protected virtual void MarkLost(int hr) { }
+
+    protected void InitBrush()
+    {
+        ((delegate* unmanaged[Stdcall]<nint, int, void>)V(context, 34))(context, 2);
+        Vector4 white = Vector4.One;
+        nint p = 0;
+        Check(((delegate* unmanaged[Stdcall]<nint, Vector4*, nint, nint*, int>)V(context, 8))(context, &white, 0, &p), "CreateSolidColorBrush");
+        brush = p;
+    }
     private readonly nint[] formats = new nint[(int)Face.Count];
     private nint tabular;
     private struct Run
@@ -163,7 +182,7 @@ internal sealed unsafe partial class Renderer
         int hr = ((delegate* unmanaged[Stdcall]<nint, nint, nint, int>)V(context, 49))(context, 0, 0);
         if (hr < 0)
         {
-            if (GraphicsDeviceContext.IsDeviceLostHr(hr)) device.MarkDeviceLost(hr);
+            if (GraphicsDeviceContext.IsDeviceLostHr(hr)) MarkLost(hr);
             Check(hr, "EndDraw");
         }
     }

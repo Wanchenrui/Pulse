@@ -100,24 +100,27 @@ static unsafe partial class Shell
         } while(more);
     }
 
-    static void Cycle(bool useLite)
+    static void Cycle(bool useLite, bool translucent=false)
     {
-        App.Edit(c => { c.Lite=useLite; c.Horizon.Pinned=false; c.Auto=false; c.Page=0; c.Dock="top"; });
+        App.Edit(c => { c.Lite=useLite; c.Horizon.Pinned=false; c.Auto=false; c.Page=0; c.Dock="top";
+            c.Profiles[0].Opacity=translucent?.72f:-1; });
         App.Latest.Time+=1000;
         Flush();
-        string mode=useLite?"Lite":"DComp";
-        Check(shown && IsWindowVisible(Handle) && !panelOpen && panel==0 && state==HorizonState.Capsule && lite==useLite &&
+        string mode=useLite?"Lite":translucent?"DComp":"WIC";
+        Check(useLite ? renderer is LiteRenderer : translucent ? renderer is Renderer : renderer is BitmapPainter,
+            mode+" respects explicit appearance preferences");
+        Check(shown && IsWindowVisible(BarWindow) && !panelOpen && panel==0 && state==HorizonState.Capsule && lite==useLite &&
             rect.W==HudGeometry.Px(196,dpiScale) && rect.H==HudGeometry.Px(26,dpiScale),mode+" physical capsule, lazy drawer");
         long before=Draws, commit=commits;
         for(int i=0;i<80;i++){sampleReady=true;Step(null);}
         Check(Draws==before && commits==commit,mode+" stable warning capsule adds no presentation or commit");
 
         long clickStart=Stopwatch.GetTimestamp();
-        Click(Handle,11,11); Flush();
+        Click(BarWindow,11,11); Flush();
         double click=Stopwatch.GetElapsedTime(clickStart).TotalMilliseconds;
         Check(state==HorizonState.Clarity && !App.Config.Horizon.Pinned,mode+" one click expands without rewriting pin");
         Console.WriteLine($"click-to-submit-ms={click:F2}");
-        Click(Handle,11,11);Flush();
+        Click(BarWindow,11,11);Flush();
         Check(!panelOpen,mode+" second click at original reveal point does not open unrelated metric");
         App.Edit(c=>c.Horizon.Pinned=true); Flush();
         overBar=false; overPanel=false; hideAt=Environment.TickCount64; Step(null);
@@ -128,7 +131,7 @@ static unsafe partial class Shell
 
         int slotX=frame.Slots[2].X+8;
         var timer=Stopwatch.StartNew();
-        Click(Handle,slotX,15); Flush();
+        Click(BarWindow,slotX,15); Flush();
         Console.WriteLine($"drawer-to-submit-ms={timer.Elapsed.TotalMilliseconds:F2}");
         Check(panelOpen && panelShown && drawer.Tab==HudBlade.Cpu,mode+" slot opens correct drawer");
         int Px(float x)=>HudGeometry.Px(x,panelFrame.DpiScale);
@@ -164,31 +167,33 @@ static unsafe partial class Shell
         SendMessageW(Handle,0x312,2,0);Flush();
         Check(state==HorizonState.Clarity&&App.Config.Horizon.Pinned&&App.Config.Revision==pinnedRevision,
             mode+" F9 restores the pinned bar without settings I/O");
-        Click(Handle,slotX,15);Flush();
+        Click(BarWindow,slotX,15);Flush();
         Check(panelShown,mode+" pinned drawer reopens after temporary fold");
 
         App.Suppressed=true;Notify();Flush(); before=Draws;
         for(int i=0;i<50;i++){App.Latest.Cpu=i;sampleReady=true;Step(null);}
-        Check(!IsWindowVisible(Handle) && !IsWindowVisible(panel) && Draws==before && !InputReady(),
+        Check(!IsWindowVisible(Handle) && !IsWindowVisible(bitmapWindow) && !IsWindowVisible(panel) &&
+            Draws==before && !InputReady(),
             mode+" protected display hides both windows, zero new presents");
         peekActive=true;peekUntil=Environment.TickCount64+3000;dirty=true;Flush();
         Check(peekShown && (GetWindowLongPtrW(peekWindow,-20)&0x280020)==0x80020,mode+" independent click-through peek");
         FinishPeek(); Flush();
-        Check(peekWindow==0 && !IsWindowVisible(Handle),mode+" peek release destroys temporary overlay");
+        Check(peekWindow==0 && !IsWindowVisible(Handle) && !IsWindowVisible(bitmapWindow),
+            mode+" peek release destroys temporary overlay");
         App.Suppressed=false;Notify();Flush();
         Check(shown && state==HorizonState.Clarity,mode+" unprotected display restores pinned bar");
         App.Edit(c=>c.Horizon.Pinned=false);Flush();
-        overBar=true; SendMessageW(Handle,0x2a1,0,Pos(12,12));Flush();
+        overBar=true; SendMessageW(BarWindow,0x2a1,0,Pos(12,12));Flush();
         Check(state==HorizonState.Clarity,mode+" hover event expands");
-        Click(Handle,slotX,15);Flush();
-        SendMessageW(Handle,0x2a3,0,0);
+        Click(BarWindow,slotX,15);Flush();
+        SendMessageW(BarWindow,0x2a3,0,0);
         SendMessageW(panel,0x200,0,Pos(Px(488),Px(26)));Flush();
         Click(panel,Px(488),Px(26));Flush();
         Check(!panelOpen&&hideAt!=Never,mode+" drawer close schedules collapse with the pointer still on the close button");
         hideAt=Environment.TickCount64;Flush();
         Check(state==HorizonState.Capsule,mode+" closing the drawer returns to a compact capsule");
-        overBar=true; SendMessageW(Handle,0x2a1,0,Pos(12,12));Flush();
-        SendMessageW(Handle,0x2a3,0,0);hideAt=Environment.TickCount64;Flush();
+        overBar=true; SendMessageW(BarWindow,0x2a1,0,Pos(12,12));Flush();
+        SendMessageW(BarWindow,0x2a3,0,0);hideAt=Environment.TickCount64;Flush();
         Check(state==HorizonState.Capsule,mode+" auto-collapse after leave");
         panelReleaseAt=Environment.TickCount64;Flush();
         Check(panel==0 && panelPainter==null,mode+" idle drawer releases window and surfaces");
@@ -215,7 +220,7 @@ static unsafe partial class Shell
         void Session(nuint code){SendMessageW(Handle,0x2B1,code,0);Flush();}
         void Power(nuint code){SendMessageW(Handle,0x218,code,0);Flush();}
         Session(7);
-        Check(!IsWindowVisible(Handle),mode+" lock hides HUD");
+        Check(!IsWindowVisible(Handle) && !IsWindowVisible(bitmapWindow),mode+" lock hides HUD");
         Power(4);Sample(locked:true);Power(18);
         Check(App.Locked&&!shown&&wakeUntil==Never,mode+" display resume cannot override session lock");
         long draws=Draws;
@@ -240,23 +245,23 @@ static unsafe partial class Shell
     static void VerifyDrag(string mode)
     {
         int before=App.Config.Revision;
-        SendMessageW(Handle,0x201,1,Pos(12,12));
-        SendMessageW(Handle,0x200,1,Pos(14,14));
+        SendMessageW(BarWindow,0x201,1,Pos(12,12));
+        SendMessageW(BarWindow,0x200,1,Pos(14,14));
         bool captured=pressPending&&!dragging;
-        SendMessageW(Handle,0x200,1,Pos(33,33));
+        SendMessageW(BarWindow,0x200,1,Pos(33,33));
         bool started=dragging&&!pressPending;
-        SendMessageW(Handle,0x1F,0,0);Flush();
+        SendMessageW(BarWindow,0x1F,0,0);Flush();
         Check(captured && started && !dragging && App.Config.Revision==before && rect.L==-30000,
             mode+" drag threshold and cancellation with no settings mutation");
 
-        SendMessageW(Handle,0x201,1,Pos(12,12));
+        SendMessageW(BarWindow,0x201,1,Pos(12,12));
         DragOutside(false,new Point{X=rect.R+3,Y=rect.T+5});
         bool rescued=dragging;
-        SendMessageW(Handle,0x1F,0,0);Flush();
+        SendMessageW(BarWindow,0x1F,0,0);Flush();
         Check(rescued && !dragging && !dragSink && !pressPending,mode+" fast drag crossing window bounds");
 
-        SendMessageW(Handle,0x201,1,Pos(12,12));
-        SendMessageW(Handle,0x200,1,Pos(55,55));
+        SendMessageW(BarWindow,0x201,1,Pos(12,12));
+        SendMessageW(BarWindow,0x200,1,Pos(55,55));
         // The fixture emulates the final drag point, without moving a window
         // or the physical cursor onto a user's display.
         var work=screens[0].Work;
@@ -291,15 +296,15 @@ static unsafe partial class Shell
         for(int i=-1;i<count;i++)
         {
             long start=Stopwatch.GetTimestamp();
-            Click(Handle,12,12);Flush();
+            Click(BarWindow,12,12);Flush();
             if(i>=0)barTimes[i]=Stopwatch.GetElapsedTime(start).TotalMilliseconds;
             if(state!=HorizonState.Clarity)throw new Exception("Expected expanded bar");
             start=Stopwatch.GetTimestamp();
-            Click(Handle,frame.Slots[2].X+10,18);Flush();
+            Click(BarWindow,frame.Slots[2].X+10,18);Flush();
             if(i>=0)drawerTimes[i]=Stopwatch.GetElapsedTime(start).TotalMilliseconds;
             if(!panelShown||drawer.Tab!=HudBlade.Cpu)throw new Exception("Expected active drawer");
 
-            SendMessageW(Handle,0x2a3,0,0);hideAt=Environment.TickCount64;Flush();
+            SendMessageW(BarWindow,0x2a3,0,0);hideAt=Environment.TickCount64;Flush();
             if(panelOpen||state!=HorizonState.Capsule)throw new Exception("Expected capsule");
             if(i<0){gdi=GetGuiResources(handle,0); user=GetGuiResources(handle,1);}
             Thread.Sleep(10);
@@ -362,12 +367,14 @@ static unsafe partial class Shell
         {
             VerifyDriveLabels();
             App.Board.Push(App.Latest);
+            if(args.Contains("visual")) return CompareStill();
             Init(false);
+            if (args.Contains("idle")) return IdleBench();
             if (args.Contains("residency")) return Residency();
-            Cycle(false); Cycle(true);
+            Cycle(false,true); Cycle(false); Cycle(true);
             MeasureMaterials();
             nint foreground=GetForegroundWindow();
-            Check(foreground==0 || foreground!=Handle && foreground!=panel, "no activation");
+            Check(foreground==0 || foreground!=BarWindow && foreground!=Handle && foreground!=panel, "no activation");
             var timer=new Thread(() =>
             {
                 Thread.Sleep(100);

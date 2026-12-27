@@ -30,6 +30,7 @@ internal sealed class SensorHub : IDisposable
     public volatile bool FullGpu=false;
     private bool useNvml, wasWddm, externalReady;
     private GpuActivity activity=GpuActivity.Empty;
+    private string activitySource="";
     private VisibleSurface[] visible=[];
     private long desktopTime;
     private int gpuMisses;
@@ -108,7 +109,7 @@ internal sealed class SensorHub : IDisposable
                 s.ComputePids=activity.Compute;
                 s.RenderPids=activity.Render;
                 s.DecodeProcessCount=activity.Decode.Length;
-                s.GpuActivitySource="Windows GPU Engine";
+                s.GpuActivitySource=activitySource;
                 s.GpuProcessStamp=activity.Stamp;
 #endif
             }
@@ -163,7 +164,7 @@ internal sealed class SensorHub : IDisposable
                 {
                     var readings=activityReader.Read(now);
                     var windows=desktop.Read();
-                    lock(gate){activity=readings;visible=windows;desktopTime=now;}
+                    lock(gate){activity=readings;activitySource=activityReader.Source;visible=windows;desktopTime=now;}
                 }
             }
             catch {activityReader.Dispose();}

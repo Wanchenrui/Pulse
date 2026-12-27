@@ -108,6 +108,12 @@ internal sealed class BrainEngine : IDisposable
         }
     }
 
+    internal void RecordStutterContext(string[] evidence)
+    {
+        if (evidence.Length == 0) return;
+        audit.Add("USER_CONTEXT", "卡顿时段回看", "反馈前的本机观测，原因待核对", false, evidence);
+    }
+
     public void ProtectLastTarget(string? expectedTarget = null)
     {
         bool verified = jobs.Learning.Feedback(book, bus?.CurrentForegroundEpoch ?? 0,

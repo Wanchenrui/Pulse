@@ -12,6 +12,7 @@ static unsafe partial class App
     internal static bool DaemonElevated=>daemonElevated;
     static long FastTicks,FastAlloc,FastSteadyAlloc,FastLate;
     static double FastP99,FastPeak;
+    static readonly SeqPlane<FastTiming> timingReport=new();
     static volatile string frameState="等待前台程序";
     static volatile float displayHz=float.NaN;
     sealed record PresenterSet(int Owner,long Birth,int[] Foreground,int[] Media,long[] MainBirths,long[] MediaBirths);
@@ -94,6 +95,7 @@ static unsafe partial class App
             ForegroundPlane published=default;
             long previous=0,oldSequence=0,next=0,period=Stopwatch.Frequency/10;
             bool previousIdle=false;
+            FastTiming timing=default;
             while(!Ending)
             {
                 bool idle=Locked||Off;
@@ -107,7 +109,6 @@ static unsafe partial class App
                 long start=Stopwatch.GetTimestamp(),before=GC.GetAllocatedBytesForCurrentThread();
                 double gap=previous>0?Stopwatch.GetElapsedTime(previous,start).TotalMilliseconds:0;
                 if(gap>=150)FastLate++;
-                previous=start;
                 bool stable=foreground.Reconcile(true);
                 bool has=Bus.Plane3Foreground.TryRead(out var fg,out var sequence)&&stable&&fg.ForegroundEpoch==Bus.CurrentForegroundEpoch;
                 int pid=has?fg.Pid:0;
@@ -121,13 +122,14 @@ static unsafe partial class App
                     published=fg;oldSequence=sequence;
                     if(notify)Link.Focus();
                 }
-                long resolved=Testing?Stopwatch.GetTimestamp():0;
+                long resolved=Stopwatch.GetTimestamp();
                 var owners=presenters;
                 if(owners.Owner==pid)frames.SetPresenters(owners.Owner,owners.Birth,owners.Foreground,owners.Media,owners.MainBirths,owners.MediaBirths);
                 else if(pid>0&&owners.Media.Length!=0&&start-Volatile.Read(ref lastGroupQpc)<period*18)
                     frames.SetPresenters(pid,birth,[],owners.Media,[],owners.MediaBirths);
                 else frames.SetPresenters(0,0,[]);
                 frames.SampleFast(pid,birth,epoch,Bus.CurrentLeaseEpoch,out var snap);
+                long framed=Stopwatch.GetTimestamp();
                 frameState=frames.State;
                 lastPresentAge=snap.LastPresentQpc>0?Math.Max(0,Stopwatch.GetElapsedTime(snap.LastPresentQpc).TotalMilliseconds):-1;
                 if(snap.ForegroundFrames!=0&&snap.FrameCount>=10&&snap.Fps>=18)
@@ -142,7 +144,7 @@ static unsafe partial class App
                 etwEventLoss=frames.EventsLost;etwBufferLoss=frames.BuffersLost;latestEvidence=(FrameEvidence)snap.Evidence;
                 audioEvents=frames.AudioAvailable;Volatile.Write(ref detectedGlitches,Volatile.Read(ref frames.Glitches));
                 WriteBlocks(frames);
-                long captured=Testing?Stopwatch.GetTimestamp():0;
+                long captured=Stopwatch.GetTimestamp();
                 bool currentCore=corePlane.TryRead(out FastTelemetryPlane fast)&&fast.CoreSampleQpc!=0;
                 long age=currentCore?(long)Stopwatch.GetElapsedTime(fast.CoreSampleQpc).TotalMilliseconds:-1;
                 coreAge=age;
@@ -175,12 +177,16 @@ static unsafe partial class App
                 Bus.Plane1Fast.Publish(in fast);
                 Link.Shared.Publish(SharedTelemetry.Fast,in fast);
                 wake.Set();
-                double ms=Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+                long finish=Stopwatch.GetTimestamp();
+                double ms=Stopwatch.GetElapsedTime(start,finish).TotalMilliseconds;
+                timing.Observe(FastTicks+1,previous,start,resolved,framed,captured,took,finish,switched);
+                previous=start;
+                timingReport.Publish(in timing);
                 long alloc=GC.GetAllocatedBytesForCurrentThread()-before;
                 if(Testing&&FastTicks<latency.Length)
                 {
                     latency[FastTicks]=ms;gaps[FastTicks]=gap;
-                    phases[FastTicks]=(resolved-start,captured-resolved,took-captured,Stopwatch.GetTimestamp()-took,alloc);
+                    phases[FastTicks]=(resolved-start,captured-resolved,took-captured,finish-took,alloc);
                 }
                 FastAlloc+=alloc;
                 if(!switched&&FastTicks>20)FastSteadyAlloc+=alloc;
@@ -231,7 +237,7 @@ static unsafe partial class App
                     bool transition=idle!=lastIdle;
                     lastIdle=idle;
                     var c=Config;
-                    engine.Logging=c.Logging;
+                    engine.Logging=c.Logging&&!Storage.Paused;
                     engine.FreshProcesses=false;
                     bool feedback=!commands.IsEmpty;
                     DrainCommands(engine);
@@ -273,6 +279,7 @@ static unsafe partial class App
                         if(Bus.Plane2Sensors.TryRead(out var slow))Link.Shared.Publish(SharedTelemetry.Sensors,in slow);
                         engine.Tick(s,c.Brain);
                         media.Finish(s,engine.Book,c,t);
+                        recentActivity.Observe(s,t,Link.Hud);
                         // Publish only stable presenter ownership. A focus change clears the
                         // family immediately in FastLoop even if reconciliation is still in flight.
                         var old=presenters;
@@ -316,15 +323,24 @@ static unsafe partial class App
                 try
                 {
                     var s=pair.value;
-                    LastGame.Push(s,Config.Logging);
-                    Log(s,pair.tick);
-                    LastGame.SaveIfIdle(s,Config.Logging);
+                    long now=Environment.TickCount64;
+                    if(Storage.Due(now)&&Storage.Refresh(now,RecordingSpace.Available(Data)))nextStatus=0;
+                    bool recording=Config.Logging&&!Storage.Paused;
+                    LastGame.Push(s,recording);
+                    if(Storage.CanWriteStatus)Log(s,pair.tick);
+                    LastGame.SaveIfIdle(s,recording);
+                }
+                catch(IOException e) when (RecordingSpace.Full(e))
+                {
+                    Storage.BackOff(Environment.TickCount64);
+                    nextStatus=0;
                 }
                 catch(Exception e){Error("记录运行数据",e);}
             }
-            LastGame.SaveIfIdle(Latest,Config.Logging,true);
-            if(TickCount>0){nextStatus=0;lastSummary=0;Log(Latest,Environment.TickCount64);}
+            LastGame.SaveIfIdle(Latest,Config.Logging&&!Storage.Paused,true);
+            if(TickCount>0&&Storage.CanWriteStatus){nextStatus=0;lastSummary=0;Log(Latest,Environment.TickCount64);}
         }
+        catch(IOException e) when (RecordingSpace.Full(e)){Storage.BackOff(Environment.TickCount64);}
         catch(Exception e){Error("关闭记录",e);}
     }
 }

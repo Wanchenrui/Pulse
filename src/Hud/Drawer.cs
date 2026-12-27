@@ -69,6 +69,7 @@ static unsafe partial class Shell
     static void OpenBladeForSlot(int index)
     {
         if (hidden || App.Locked || App.Off || Suppress() || page == null) return;
+        if (!panelOpen && panel != 0 && (panelPainter is BitmapPainter) != CpuBar) DestroyPanel();
         int i = Math.Clamp(index, 0, page.Slots.Length - 1);
         string id = page.Slots[i].Id;
         if (panelOpen && id == panelMetric && index >= 0)
@@ -94,8 +95,8 @@ static unsafe partial class Shell
             panelDirty = false;
             if (panel == 0)
             {
-                panel = CreateWindowExW(Style(lite), Class, "Pulse.Detail", WsPopup, -30000, -30000,
-                    HudGeometry.PanelWidth, HudGeometry.PanelHeight, Handle, 0, GetModuleHandleW(0), 0);
+                panel = CreateWindowExW(CpuBar ? BitmapStyle : Style(lite), Class, "Pulse.Detail", WsPopup, -30000, -30000,
+                    HudGeometry.PanelWidth, HudGeometry.PanelHeight, BarWindow, 0, GetModuleHandleW(0), 0);
                 if (panel == 0) throw new System.ComponentModel.Win32Exception();
             }
             var work = screens[ScreenId].Work;
@@ -123,7 +124,7 @@ static unsafe partial class Shell
             panelFrame.Remote = s.Remote;
             newTarget = HudTarget.Read(s);
             FillDrawer(c, s);
-            panelPainter ??= NewPainter(panel);
+            panelPainter ??= CpuBar ? new BitmapPainter(panel, bitmapBar) : NewPainter(panel);
             if (!panelShown && !c.ReduceMotion && !s.Remote && panelPainter is Renderer r) r.Enter(above);
             Paint(panelPainter, panelFrame, false);
         }
@@ -136,8 +137,10 @@ static unsafe partial class Shell
             if (!panelShown)
             {
                 ShowWindow(panel, 4);
+                if (panelPainter is BitmapPainter cpu) cpu.RefreshClient(true);
                 panelShown = true;
             }
+            else if (panelPainter is BitmapPainter cpu) cpu.RefreshClient();
         }
     }
 
@@ -275,6 +278,7 @@ static unsafe partial class Shell
 
     static nint PanelProc(nint h, uint msg, nuint w, nint l)
     {
+        if (msg == 15 && panelPainter is BitmapPainter cpu) { cpu.PaintClient(); return 0; }
         if (msg == 0x84) return panelOpen && !Suppress() ? 1 : -1;
         if (msg == 0x10) { DismissDrawer(); return 0; }
         if (!panelOpen) return DefWindowProcW(h, msg, w, l);

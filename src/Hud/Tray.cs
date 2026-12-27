@@ -172,9 +172,10 @@ static unsafe partial class Shell
             // The sole GetCursorPos call: a user explicitly requested a context menu.
             menuCursorQueries++;
             if (!GetCursorPos(out var p)) return;
-            SetForegroundWindow(Handle);
-            uint id = TrackPopupMenu(m, 0x102, p.X, p.Y, 0, Handle, 0);
-            PostMessageW(Handle, 0, 0, 0);
+            nint owner = BarWindow;
+            SetForegroundWindow(owner);
+            uint id = TrackPopupMenu(m, 0x102, p.X, p.Y, 0, owner, 0);
+            PostMessageW(owner, 0, 0, 0);
             switch (id)
             {
                 case 1: OpenStudio(); break;

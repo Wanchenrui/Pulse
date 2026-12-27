@@ -58,6 +58,10 @@ internal static class UpdateInstaller
         int daemon=App.Link.DaemonPid,hud=Environment.ProcessId;
         if(!DesktopLaunch.SameInstall(daemon,out var dtime)||!DesktopLaunch.SameInstall(hud,out var htime))
             throw new InvalidDataException("无法确认当前实例，已保留原版本");
+        // Keep room for the helper, archive, extracted files, old files and
+        // a rollback. Leave the current daemon in place on admission failure.
+        if(RecordingSpace.Available(App.Root) is >=0 and <512*RecordingSpace.MiB)
+            throw new InvalidDataException("安装目录可用空间不足 512 MiB，已保留当前版本");
         string nonce=Guid.NewGuid().ToString("N");
         string work=Path.Combine(App.Root,Work),stage=Path.Combine(work,nonce);
         Regular(App.Root);

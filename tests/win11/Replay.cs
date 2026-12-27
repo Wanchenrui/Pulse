@@ -125,6 +125,20 @@ internal static partial class Regression
         Test("频率与调度","卡顿增加风险分",eq(r1,.4)&&eq(r2,.46),$"风险分 {r1:F2} → {r2:F2}");
         Test("频率与调度","无资格进程计零分",HybridJobScheduler.ComputeUtilityRisk(.8,true,.4,false)==0,"风险分 0");
         Test("频率与调度","风险分有上限",HybridJobScheduler.ComputeUtilityRisk(4,true,.5,true)==1,"风险分 1");
+        FastTiming timing=default;
+        long step=System.Diagnostics.Stopwatch.Frequency/1000;
+        long initial=10*step,major=initial+100*step;
+        timing.Observe(1,0,initial,initial,initial,initial,initial,initial+step,false);
+        timing.Observe(2,initial,major,major+step,major+251*step,major+253*step,major+254*step,major+255*step,true);
+        var minor=major+350*step;
+        timing.Observe(3,major,minor,minor,minor,minor+2*step,minor+2*step,minor+2*step,false);
+        Test("快速循环","峰值包含同一次采样的完整分段",
+            timing.LongestTick==2&&timing.Switched&&timing.Focus==step&&timing.Frames==250*step&&
+            timing.Evidence==2*step&&timing.Cores==step&&timing.Publish==step&&timing.PeakTicks==255*step,
+            timing.LongestTick.ToString());
+        Test("快速循环","唤醒间隔与工作时间分开记录",
+            timing.OverBudget==2&&timing.Over16Ms==1&&timing.Over100Ms==1&&timing.LongestGap==350*step,
+            timing.LongestGap.ToString());
         Transfers();
         return output.ToArray();
     }

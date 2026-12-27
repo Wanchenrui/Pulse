@@ -156,6 +156,7 @@ sealed class HardwareEvent
 static class Shell
 {
     internal static int MonitorCount=>2;
+    internal static string StudioOverlay=>"visible";
     internal static int DesktopWidth(int i)=>i==0?2048:1152;
     internal static void StudioNotice() { }
 }

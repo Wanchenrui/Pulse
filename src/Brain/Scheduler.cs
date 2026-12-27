@@ -163,6 +163,55 @@ internal sealed class ClosedLoopVerifier
 }
 
 /// <summary>
+/// A 3 s sliding frame window can report one stall on three consecutive 1 Hz ticks.
+/// Require disjoint first and last windows for automatic slow-frame decisions only.
+/// Use the original capture bounds, not the time a delayed policy thread read them.
+/// </summary>
+internal struct SlowFrameRun
+{
+    private ContextIdentity context;
+    private FrameStamp first, prior;
+    private bool active;
+
+    internal bool Update(Sample s, in ContextIdentity id, long now, bool eligible)
+    {
+        var stamp = new FrameStamp(s, now);
+        if (!eligible || !stamp.Valid) { this = default; return false; }
+        if (!active || context != id || !stamp.Follows(prior) || prior.CadenceChanged(s) || first.CadenceChanged(s))
+        {
+            context = id;
+            first = stamp;
+        }
+        active = true;
+        prior = stamp;
+        return stamp.Disjoint(first);
+    }
+}
+
+internal struct SustainedPressure
+{
+    private SlowFrameRun slow;
+    private ContextIdentity context;
+    private long first;
+    private bool active;
+
+    internal bool Update(Sample s, in ContextIdentity id, long now, bool eligible, bool custom)
+    {
+        if (!eligible) { this = default; return false; }
+        bool ruleOrHeat = custom || id.Stage != ThermalStage.Normal;
+        bool frames = !ruleOrHeat && LearningWindow.IsStuttering(s);
+        // A low-load spike does not count as the first seconds of sustained high
+        // game load. The two routes can accumulate in parallel when both apply.
+        bool independent = ruleOrHeat || HybridJobScheduler.HighGameLoad(s);
+        if (!active || !ruleOrHeat && id != context) first = now;
+        active = independent;
+        context = id;
+        bool repeated = slow.Update(s, id, now, frames);
+        return frames ? repeated : independent && now - first >= 2000;
+    }
+}
+
+/// <summary>
 /// Two-stage, reversible foreground arbitration. A learned preference never bypasses
 /// the identity, age, media, recent-focus, WAL or measured-pressure boundaries.
 /// Stronger CPU sets and optional CPU limits require positive local evidence.
@@ -233,12 +282,13 @@ internal sealed class HybridJobScheduler : IDisposable
     private long reviewBirth;
     private bool rearm, rebased, sequentialDone;
     private readonly Predicate<JobRecord> excludedCandidate;
-    private long lastScanEpochTick = -1, calmSince = -1, pressureSince = -1;
+    private long lastScanEpochTick = -1, calmSince = -1;
+    private SustainedPressure pressure;
     private bool priorSimulation;
     private ulong stableEpoch;
-    private int stutterSamples;
+    private SlowFrameRun governorPressure;
     private bool hadConflict;
-    private long lastStutter, frameLossSince = -1;
+    private long frameLossSince = -1;
     private double baselineFps;
     private string reviewName = "";
     private int reviewCount;
@@ -471,7 +521,8 @@ internal sealed class HybridJobScheduler : IDisposable
         if (authorityAcquired) ReleaseByKind(LeaseKind.Packing, "重置学习，结束后台计算调整");
         batches.Clear();
         playback.Clear();
-        pressureSince = -1;
+        pressure = default;
+        governorPressure = default;
         nextAcquire = Math.Max(nextAcquire, now + 15000);
         Learning.ResetLearning(now);
     }
@@ -533,6 +584,9 @@ internal sealed class HybridJobScheduler : IDisposable
         return Math.Clamp(u * cfg * (1.0 + 1.5 * Math.Max(0.0, phiStutter)), 0.0, 1.0);
     }
 
+    private static double ForegroundLoad(Sample s) => double.IsFinite(s.PCore) ? s.PCore : s.Cpu;
+    internal static bool HighGameLoad(Sample s) => s.GameForeground && ForegroundLoad(s) >= 65;
+
     internal static bool PermitBatch(Sample s, double score, ThermalStage stage, bool custom)
     {
         if (s.InvalidContext || s.Locked || score <= 0 || !double.IsFinite(score) || s.AudioGlitch || s.HardwareNoise)
@@ -541,21 +595,11 @@ internal sealed class HybridJobScheduler : IDisposable
         if (s.IsLoadingScreen || !LearningWindow.HasTiming(s) || LearningWindow.Confounded(s)) return false;
         bool stutter = LearningWindow.IsStuttering(s);
         // A high all-core average from background E cores alone is not P-core contention.
-        double foregroundLoad = double.IsFinite(s.PCore) ? s.PCore : s.Cpu;
-        if (!(foregroundLoad >= 30) || !stutter && foregroundLoad < 65) return false;
-        if (!s.GameForeground && (!stutter || foregroundLoad < 55)) return false;
+        double foregroundLoad = ForegroundLoad(s);
+        if (!(foregroundLoad >= 30) || !stutter && !HighGameLoad(s)) return false;
+        if (!s.GameForeground && foregroundLoad < 55) return false;
         if (s.Gpu >= 97 && foregroundLoad < 65) return false;
         return score >= (stutter ? .32 : .45);
-    }
-
-    internal bool SustainedStutter(bool eligible, ulong epoch, long now)
-    {
-        if (!eligible || epoch != stableEpoch || now <= lastStutter || now - lastStutter > 2500)
-            stutterSamples = 0;
-        lastStutter = now;
-        stableEpoch = epoch;
-        if (eligible) stutterSamples = Math.Min(3, stutterSamples + 1);
-        return stutterSamples >= 3;
     }
 
     private void Watch(Sample s, ProcessBook book, string[] whitelist, HashSet<(int Pid, long Birth)>? sessionExempt, long now)
@@ -963,7 +1007,8 @@ internal sealed class HybridJobScheduler : IDisposable
         bool globalUnable = !book.Ready || s.Locked || Blocked;
         bool fgUnknown = !book.ForegroundKnown || s.InvalidContext ||
             (bus != null && (bus.CurrentForegroundEpoch != fgEpoch || fgBirth <= 0));
-        if (fgUnknown || paused || simulate || s.Locked) stutterSamples = 0;
+        if (globalUnable || fgUnknown || paused || simulate) governorPressure = default;
+        if (globalUnable) pressure = default;
         bool unsafeContext = s.AudioGlitch || s.HardwareNoise || !book.ActivityCurrent || Learning.Invalid;
         bool secondaryBurst = playback.Observe(s, book, now, leases.Count != 0);
         if (globalUnable || simulate || paused || fgUnknown || unsafeContext) playback.Clear();
@@ -1068,6 +1113,8 @@ internal sealed class HybridJobScheduler : IDisposable
         }
         if (!scan)
         {
+            if (noPacking || !PermitBatch(s, 1, thermalStage, custom)) pressure = default;
+            if (noPacking || !LearningWindow.IsStuttering(s)) governorPressure = default;
             s.Leases = Count;
             if (leases.Count > 0) s.Target = leases[0].Name;
             return;
@@ -1082,12 +1129,13 @@ internal sealed class HybridJobScheduler : IDisposable
             priorSimulation != simulate || now < lastScanEpochTick)
         {
             batches.Clear();
-            pressureSince = calmSince = -1;
+            pressure = default;
+            calmSince = -1;
         }
         priorSimulation = simulate;
         lastScanEpochTick = now;
-        if (noPacking || !PermitBatch(s, 1, thermalStage, custom)) pressureSince = -1;
-        else if (pressureSince < 0) pressureSince = now;
+        stableEpoch = fgEpoch;
+        bool sustained = pressure.Update(s, context, now, !noPacking && PermitBatch(s, 1, thermalStage, custom), custom);
 
         bool hasActivePacking = false;
         long leaseAge = 0;
@@ -1109,8 +1157,9 @@ internal sealed class HybridJobScheduler : IDisposable
             spilloverActive = spilloverRetracting = false;
             borrowedMask = 0;
         }
-        bool cap = SustainedStutter(!simulate && config.JobGovernor && config.AllowJobAssignment && config.Learning &&
-            strongActive && comparable && !playback.Mixed && !spilloverActive && Learning.AllowGovernor(s, load), fgEpoch, now);
+        bool cap = governorPressure.Update(s, context, now,
+            !simulate && config.JobGovernor && config.AllowJobAssignment && config.Learning &&
+            strongActive && comparable && !playback.Mixed && !spilloverActive && Learning.AllowGovernor(s, load));
         if (!simulate)
         {
             bool hot = config.Thermal && thermalStage != ThermalStage.Normal && s.CpuStamp > 0;
@@ -1163,7 +1212,7 @@ internal sealed class HybridJobScheduler : IDisposable
         if (leases.Count > 0) s.Target = leases[0].Name;
         if (batches.Candidates.Count == 0) { previewed = 0; return; }
         MaxUtilityRisk = batches.Risk;
-        if (pressureSince < 0 || now - pressureSince < 2000 ||
+        if (!sustained ||
             !PermitBatch(s, MaxUtilityRisk, config.Thermal ? thermalStage : ThermalStage.Normal, custom))
         {
             State = "已识别后台批次，等待持续前台压力";

@@ -43,7 +43,14 @@ static unsafe partial class App
     static readonly ConcurrentQueue<string> commands=new();
     public static readonly Stopwatch Uptime=Stopwatch.StartNew();
     public static long TickMs,TickCount,TotalCpu,TotalAlloc,PeakCpu;
-    public static string ErrorText="";
+    internal static readonly RecordingSpace Storage=new();
+    internal static volatile string PeerWarning="";
+    static volatile string localError="";
+    public static string ErrorText
+    {
+        get=>localError.Length!=0?localError:PeerWarning;
+        set=>localError=value??"";
+    }
     static long logAfter;
     static DiskQueueHistory diskHistory;
     internal struct DiskQueueHistory
@@ -199,12 +206,109 @@ static unsafe partial class App
         if(changed){lastPublished=s;nextTransition=tick+2000;}
         if(changed||TickCount is 4 or 8 or 14||tick>=nextStatus){
             nextStatus=tick+30000;
-            var hud=Link?.Hud;
+            var hud=Link?.ForLog(s.Time);
+            timingReport.TryRead(out var timing);
             string path=Path.Combine(Data,"runtime.txt");
-            File.WriteAllText(path+".tmp",$"PID={Environment.ProcessId}\nVersion={UpdateService.Current}\nHudPID={Link?.HudPid??0}\nElevated={daemonElevated}\nForegroundRepairs={foreground?.Repairs??0}\nFastP99Ms={FastP99:0.0000}\nFastPeakMs={FastPeak:0.0000}\nCoreReads={coreReads}\nCoreP99Ms={coreP99:F4}\nCorePeakMs={corePeak:F4}\nCoreAgeMs={coreAge}\nCorePeakAgeMs={corePeakAge}\nCoreAlloc={coreAlloc}\nFastTicks={FastTicks}\nFastAlloc={FastAlloc}\nFastSteadyB={FastSteadyAlloc}\nFastLate={FastLate}\nSensorReady={s.ActivityStamp>0}\nVideoActive={s.VideoActive}\nVideoInFocus={s.VideoInFocus}\nVideoEvidence={s.VideoEvidence}\nOverlayProtected={s.OverlayProtected}\nProtectedScreens={s.ProtectedMonitors.Length}\nPresentPID={s.PresentPid}\nAppFPS={s.Fps:0.0}\nDesktopFPS={s.Desktop:0.0}\nDwmOwner={dwmOwner}\nDwmResult={dwmResult}\nDwmRetired={dwmFrames}\nDwmFrameIds={dwmIds}\nDwmRejected={dwmRejected}\nEventsLost={etwEventLoss}\nBuffersLost={etwBufferLoss}\nFrameEvidence={latestEvidence}\nPresentAgeMs={lastPresentAge:F1}\nFrameTicks={timingSamples}\nValidFrameTicks={timingValid}\nDelayedFrameTicks={timingDelayed}\nMediaPID={s.MediaPresenterPid}\nMediaFPS={s.MediaFps:0.0}\nMediaP99={s.MediaP99:0.00}\nAudioSessions={s.AudioSessionCount}\nDecoders={s.DecodeProcessCount}\nAudioEvents={s.AudioEventsAvailable}\nAudioGlitches={s.AudioGlitches}\nLearning={s.LearningStage}\nLearnedWindows={s.LearnedWindows}\nFeedback={s.NegativeFeedback}\nTime={DateTime.Now:O}\nSamples={TickCount}\nDraws={Link?.Hud.Draws??0}\n{hud?.Status??"Visible=False"}\nCPU={s.CpuTemp}\nCPUStamp={s.CpuStamp}\nGPU={s.GpuTemp}\nGpuPowerAgeMs={s.GpuPowerAgeMs}\nDisk1={s.Disk1Temp}\nDisk2={s.Disk2Temp}\nHz={s.Hz}\nETW={s.Backend}\nLevel={s.Severity}\nSessionLocked={s.Locked}\nScene={s.Scene}\nBrainState={s.BrainStatus}\nDryRun={Config.Brain.DryRun}\nThermal={Config.Brain.Thermal}\nGames={Config.Brain.Games}\nMedia={Config.Brain.Media}\nPowerStage={s.ThermalGrade}\nLeases={s.Leases}\nPacking={s.PackingCount}\nAntiHijack={s.AntiHijackCount}\nShielded={s.ShieldedCount}\nPending={s.PendingCount}\nRateLimited={s.GovernorActive}\nGovernorPct={s.GovernorRatePct}\nSpillover={s.SpilloverActive}\nVerifying={s.Verifying}\nVerifiedBlocks={s.VerifiedBlocks}\nBrain={s.BrainDetail}\nPhiStutter={s.PhiStutter:0.####}\nOsBuild={OsCapabilities.Current.BuildNumber}\nGen2={GC.CollectionCount(2)}\nSampleCpu100ns={TotalCpu}\nSampleAlloc={TotalAlloc}\nDrawTime={Link?.Hud.DrawTicks??0}\nTimerFrequency={Stopwatch.Frequency}\nLastError={ErrorText}\n");
+            File.WriteAllText(path+".tmp",$"""
+                PID={Environment.ProcessId}
+                Version={UpdateService.Current}
+                HudPID={Link?.HudPid??0}
+                Elevated={daemonElevated}
+                ForegroundRepairs={foreground?.Repairs??0}
+                FastP99Ms={FastP99:0.0000}
+                FastPeakMs={FastPeak:0.0000}
+                {timing.Summary()}
+                CoreReads={coreReads}
+                CoreP99Ms={coreP99:F4}
+                CorePeakMs={corePeak:F4}
+                CoreAgeMs={coreAge}
+                CorePeakAgeMs={corePeakAge}
+                CoreAlloc={coreAlloc}
+                FastTicks={FastTicks}
+                FastAlloc={FastAlloc}
+                FastSteadyB={FastSteadyAlloc}
+                FastLate={FastLate}
+                SensorReady={s.ActivityStamp>0}
+                VideoActive={s.VideoActive}
+                VideoInFocus={s.VideoInFocus}
+                VideoEvidence={s.VideoEvidence}
+                OverlayProtected={s.OverlayProtected}
+                ProtectedScreens={s.ProtectedMonitors.Length}
+                PresentPID={s.PresentPid}
+                AppFPS={s.Fps:0.0}
+                DesktopFPS={s.Desktop:0.0}
+                DwmOwner={dwmOwner}
+                DwmResult={dwmResult}
+                DwmRetired={dwmFrames}
+                DwmFrameIds={dwmIds}
+                DwmRejected={dwmRejected}
+                EventsLost={etwEventLoss}
+                BuffersLost={etwBufferLoss}
+                FrameEvidence={latestEvidence}
+                PresentAgeMs={lastPresentAge:F1}
+                FrameTicks={timingSamples}
+                ValidFrameTicks={timingValid}
+                DelayedFrameTicks={timingDelayed}
+                MediaPID={s.MediaPresenterPid}
+                MediaFPS={s.MediaFps:0.0}
+                MediaP99={s.MediaP99:0.00}
+                AudioSessions={s.AudioSessionCount}
+                Decoders={s.DecodeProcessCount}
+                AudioEvents={s.AudioEventsAvailable}
+                AudioGlitches={s.AudioGlitches}
+                Learning={s.LearningStage}
+                LearnedWindows={s.LearnedWindows}
+                Feedback={s.NegativeFeedback}
+                Time={DateTime.Now:O}
+                Samples={TickCount}
+                HudSameSample={hud!=null&&hud.ObservedSample==s.Time}
+                HudSampleAgeMs={(hud!=null&&hud.ObservedSample>0?s.Time-hud.ObservedSample:-1)}
+                Draws={hud?.Draws??0}
+                {hud?.Status??"Visible=False"}
+                CPU={s.CpuTemp}
+                CPUStamp={s.CpuStamp}
+                GPU={s.GpuTemp}
+                GpuPowerAgeMs={s.GpuPowerAgeMs}
+                Disk1={s.Disk1Temp}
+                Disk2={s.Disk2Temp}
+                Hz={s.Hz}
+                ETW={s.Backend}
+                Level={s.Severity}
+                SessionLocked={s.Locked}
+                Scene={s.Scene}
+                BrainState={s.BrainStatus}
+                DryRun={Config.Brain.DryRun}
+                Thermal={Config.Brain.Thermal}
+                Games={Config.Brain.Games}
+                Media={Config.Brain.Media}
+                PowerStage={s.ThermalGrade}
+                Leases={s.Leases}
+                Packing={s.PackingCount}
+                AntiHijack={s.AntiHijackCount}
+                Shielded={s.ShieldedCount}
+                Pending={s.PendingCount}
+                RateLimited={s.GovernorActive}
+                GovernorPct={s.GovernorRatePct}
+                Spillover={s.SpilloverActive}
+                Verifying={s.Verifying}
+                VerifiedBlocks={s.VerifiedBlocks}
+                Brain={s.BrainDetail}
+                PhiStutter={s.PhiStutter:0.####}
+                OsBuild={OsCapabilities.Current.BuildNumber}
+                Gen2={GC.CollectionCount(2)}
+                SampleCpu100ns={TotalCpu}
+                SampleAlloc={TotalAlloc}
+                DrawTime={hud?.DrawTicks??0}
+                TimerFrequency={Stopwatch.Frequency}
+                HistoryPaused={Storage.Paused}
+                HistoryDiskFull={Storage.Failures}
+                HistoryFreeMiB={Storage.FreeMiB}
+                LastError={ErrorText}
+
+                """);
             File.Move(path+".tmp",path,true);
         }
-        if(!Config.Logging)return;
+        if(!Config.Logging||Storage.Paused)return;
         if(tick>=lastWrite||s.Severity!=lastSeverity||s.Warning!=lastWarning){
             lastWrite=tick+(s.Severity>=2?3000:5000);
             var measuredAt=DateTimeOffset.FromUnixTimeMilliseconds(s.Time).LocalDateTime;
@@ -345,13 +449,19 @@ static unsafe partial class App
         }
     }
 
+    static readonly StutterHistory recentActivity=new();
     static void DrainCommands(BrainEngine engine)
     {
         while (commands.TryDequeue(out var action))
         {
             if (action == "undo") engine.Undo();
             else if (action == "resume") engine.Resume();
-            else if (action == "stutter") engine.ReportStutter();
+            else if (action == "stutter")
+            {
+                engine.ReportStutter();
+                // Never hold up the rollback for formatting or diagnostic I/O.
+                if(!Locked&&!Off)engine.RecordStutterContext(recentActivity.Describe(Environment.TickCount64));
+            }
             else if (action == "resetlearn") engine.ResetLearning();
             else if (action.StartsWith("protect ",StringComparison.Ordinal)) engine.ProtectLastTarget(action[8..]);
         }
@@ -474,6 +584,7 @@ static unsafe partial class App
         s.ForegroundFrames=f.ForegroundFrames!=0;s.FrameCount=f.FrameCount;s.Evidence=f.Evidence;
         s.MediaPresenterPid=f.MediaPresenterPid;s.MediaFps=f.MediaFps;s.MediaP99=f.MediaP99;s.MediaChain=f.MediaChain;
         s.FrameEpoch=f.Header.ForegroundEpoch;s.FrameChain=f.DominantSwapChain;s.PresentPid=f.PresenterPid;
+        s.FrameSampleQpc=f.Header.SampleQpc;s.FramePublishQpc=f.Header.PublishQpc;
         s.Spikes=f.Spikes;s.Low=f.Low1Pct;s.P50=f.P50Ms;s.P95=f.P95Ms;s.P99=f.P99Ms;
         s.PhiStutter=f.PhiStutter;s.IsLoadingScreen=f.IsLoadingScreen!=0;
         for(int i=0;i<7;i++)s.Bins[i]=f.Bins[i];

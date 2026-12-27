@@ -4,13 +4,62 @@ namespace Pulse;
 
 static unsafe partial class Shell
 {
-    // A long hide releases all D3D resources. On return, paint a fully
-    // interactive Lite frame immediately. Wait for a quiet interval before
-    // creating a fresh device so protection flapping does not thrash D3D.
+    // Pinned and translucent surfaces use a short interactive Lite handoff
+    // after a long hide. The ordinary compact view resumes directly in WIC.
     static bool coldResume;
     static long restoreAt = Never, handoffUntil = Never, handoffDraws;
     static nint handoff;
     static DeviceRequest pendingDevice;
+
+    // Some drivers keep helper windows on each thread that creates a device.
+    // Serialize builds and final releases on one short-lived worker. Sustained
+    // software-only operation never starts this thread or polls for work.
+    static class DeviceWorker
+    {
+        static readonly Queue<Action> jobs = new();
+        static Thread thread;
+
+        internal static void Submit(Action job)
+        {
+            lock (jobs)
+            {
+                if (thread == null)
+                {
+                    var next = new Thread(Run) { IsBackground = true, Name = "Pulse.Graphics" };
+                    next.Start();
+                    thread = next;
+                }
+                jobs.Enqueue(job);
+                System.Threading.Monitor.Pulse(jobs);
+            }
+        }
+
+        static void Run()
+        {
+            while (true)
+            {
+                Action job;
+                lock (jobs)
+                {
+                    if (jobs.Count == 0) System.Threading.Monitor.Wait(jobs, 1200);
+                    if (jobs.Count == 0) { thread = null; return; }
+                    job = jobs.Dequeue();
+                }
+                try { job(); }
+                catch (Exception ex) { App.Error("图形资源回收", ex); }
+            }
+        }
+    }
+
+    static void ReleaseDevice()
+    {
+        var device = gpuDevice;
+        if (device == null) return;
+        gpuDevice = null;
+        device.ReleaseUiObjects();
+        if (App.Ending) device.Dispose();
+        else DeviceWorker.Submit(device.Dispose);
+    }
 
     sealed class DeviceRequest
     {
@@ -19,7 +68,7 @@ static unsafe partial class Shell
         Exception failure;
         bool cancelled, complete;
 
-        internal DeviceRequest() => ThreadPool.QueueUserWorkItem(static item => item.Build(), this, false);
+        internal DeviceRequest() => DeviceWorker.Submit(Build);
 
         void Build()
         {
@@ -54,7 +103,7 @@ static unsafe partial class Shell
         {
             GraphicsDeviceContext owned;
             lock (gate) { cancelled = true; owned = result; result = null; }
-            owned?.Dispose();
+            if (owned != null) DeviceWorker.Submit(owned.Dispose);
         }
     }
 

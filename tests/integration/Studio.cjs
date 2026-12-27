@@ -116,6 +116,17 @@ assert(dir&&fs.existsSync(dir),'Pass a temporary test directory');
       }finally{model.series=prior}
     }),'changing frame source invalidates frame history without dropping CPU data');
   }
+  if(fixture){
+    await p.click('#pause');
+    await p.keyboard.press('ArrowLeft');
+    ok(await p.evaluate(()=>paused&&pin===series.time.length-2),'keyboard follows a replay opened by the pause button');
+    await p.click('[data-group="1"]');await p.keyboard.press('ArrowRight');
+    ok(await p.evaluate(()=>paused&&pin===series.time.length-1),'keyboard remains usable after changing replay lanes');
+    await p.locator('#domain').focus();await p.keyboard.press('ArrowLeft');
+    ok(await p.evaluate(()=>pin===series.time.length-1),'replay does not hijack a focused select control');
+    await p.click('[data-group="0"]');await p.keyboard.press('Escape');
+    ok(await p.evaluate(()=>!paused&&!archive),'Escape returns to live after leaving the chart');
+  }
   const chart=p.locator('#chart');
   await p.evaluate(()=>{
     window.canvasResets=0;
@@ -134,6 +145,17 @@ assert(dir&&fs.existsSync(dir),'Pass a temporary test directory');
   if(fixture){
     ok(await p.evaluate(()=>series.mediaFps.at(-1)<70&&series.fps.at(-1)>200&&series.mediaP99.at(-1)>series.p99.at(-1)),
       'background playback does not overwrite foreground metrics');
+    ok(await p.evaluate(()=>{
+      const shown=model.overlayState;
+      try{
+        if(!model.sample.overlayProtected||shown!=='visible'||!document.querySelector('#profileName').textContent.includes('悬浮条可见'))return false;
+        for(const [key,label] of [['avoiding','悬浮条已避让'],['hidden','悬浮条已隐藏'],['peek','临时查看中']]){
+          model.overlayState=key;liveHeading();
+          if(!document.querySelector('#profileName').textContent.includes(label))return false;
+        }
+        return true;
+      }finally{model.overlayState=shown;liveHeading();}
+    }),'HUD visibility follows this display, including peek and manual hiding');
     ok(await p.evaluate(()=>{
       const prior=model.series;
       try{
@@ -229,11 +251,31 @@ assert(dir&&fs.existsSync(dir),'Pass a temporary test directory');
     await p.waitForFunction(()=>!model.sample.learningTarget);
     ok(await p.locator('#protect').isDisabled(),'new exemption requires a concrete target');
   }
-  await clickTab(3);await p.click('#undo');await waitText('#undo','撤销让路');
+  await clickTab(3);
+  if(!fixture){
+    await p.waitForFunction(()=>document.querySelector('#log').textContent.includes('卡顿时段回看'),null,{timeout:15000});
+    const evidence=await p.locator('#log details').filter({hasText:'卡顿时段回看'}).first().textContent();
+    ok(evidence.includes('反馈前 15 秒')&&evidence.includes('播放帧时间')&&evidence.includes('悬浮条回报')&&
+       evidence.includes('音频中断')&&!evidence.includes('.exe'),'feedback context reaches the native decision log without an application name');
+  }
+  await p.click('#undo');await waitText('#undo','撤销让路');
   await clickTab(1);await p.waitForSelector('#preview .rendered');
   const previous=config();
   ok((await p.locator('[data-path=monitor] option').count())>=1,'monitor selection');
   await p.click('[data-profile="0"]');await p.waitForSelector('#preview .rendered');
+  if(fixture){
+    await p.fill('[data-path="profiles.0.name"]','新名称');
+    await p.click('[data-profile="1"]');
+    ok(await p.evaluate(()=>page===1&&config.profiles[0].name==='新名称'),'renaming a layout does not eat the next profile click');
+    await p.click('[data-profile="0"]');
+    const radius=p.locator('[data-path="profiles.0.cut"]');
+    await radius.press('Home');await radius.press('ArrowRight');
+    await p.click('#themes [aria-pressed=true]');
+    ok(await p.evaluate(()=>config.profiles[0].cut===1),'clicking the selected theme preserves custom material values');
+    await p.click('#resetMat');
+    ok(await p.evaluate(()=>config.profiles[0].cut===-1),'the explicit material reset still works');
+    await p.click('#discard');await confirm(true);await waitText('#save','已同步');
+  }
   await shot('workshop');
   for(const id of ['obsidian-glass','porcelain-light','tactical-oled']){
     await p.click('[data-theme="'+id+'"]');await p.waitForSelector('#preview .'+id+'.rendered');
@@ -269,7 +311,20 @@ assert(dir&&fs.existsSync(dir),'Pass a temporary test directory');
     ok(config().revision===before.revision,'hidden tab draft still validated by the server');
     await p.click('#discard');await confirm(true);await waitText('#save','已同步');
     await p.locator('[data-path="reduceMotion"]').click();
-    await save();
+    const saveCount=commands.filter(c=>c==='save').length;
+    await p.evaluate(()=>{
+      const original=api;
+      api=cmd=>{
+        if(!cmd.startsWith('save '))return original(cmd);
+        api=original;
+        return new Promise(resolve=>{window.finishSave=()=>resolve(original(cmd))});
+      };
+    });
+    await p.click('#save');await p.keyboard.press('Control+s');
+    ok(await p.evaluate(()=>saving&&document.querySelector('main').inert&&document.querySelector('#save').disabled),
+      'a pending save blocks overlapping keyboard and pointer edits');
+    await p.evaluate(()=>window.finishSave());await waitText('#save','已同步');
+    ok(commands.filter(c=>c==='save').length===saveCount+1,'one server write after a slow save');
     ok(config().reduceMotion!==before.reduceMotion&&config().brain.rules[0].id===before.brain.rules[0].id,
       'discarded invalid controls on hidden tab never block a later save');
     await clickTab(2);
@@ -332,12 +387,51 @@ assert(dir&&fs.existsSync(dir),'Pass a temporary test directory');
     await p.waitForSelector('#downloadStatus:visible');
     await p.waitForFunction(()=>document.querySelector('#progress').value>0);
     ok(commands.filter(c=>c==='upgrade').length===previousInstalls+1,'one install request and progress in simulated updater');
+    await clickTab(1);
+    ok(await p.locator('#updates').isVisible(),'a pending restart cannot strand new settings drafts');
+    // Hold one stale read until after a real cancel request reaches the simulator.
+    await p.evaluate(()=>{
+      const original=api,stale=versionInfo;
+      api=cmd=>{
+        if(cmd!=='version')return original(cmd);
+        api=original;
+        return new Promise(resolve=>{window.lateReply=()=>resolve(stale)});
+      };
+      window.slowPoll=readVersion();
+    });
+    ok(await p.locator('#cancelUpdate').isEnabled(),'slow progress reads leave cancellation clickable');
     await p.click('#cancelUpdate');
     await p.waitForFunction(()=>versionInfo.state==='available'&&!versionPending);
+    await p.evaluate(async()=>{window.lateReply();await window.slowPoll});
+    ok(await p.evaluate(()=>versionInfo.state==='available')&&commands.filter(c=>c==='cancelupdate').length===1,
+      'a late progress reply never restores a cancelled transfer');
     ok(await p.locator('#cancelUpdate').isHidden()&&await p.locator('#installUpdate').isEnabled(),'cancel during transfer permits an explicit retry');
     await p.click('#installUpdate');await confirm(true);
-    await p.waitForFunction(()=>versionInfo.state==='error');
+    await p.waitForFunction(()=>versionInfo.state==='downloading'&&!versionPending);
+    const streamCount=commands.filter(c=>c==='stream').length;
+    await p.evaluate(async()=>{
+      const original=api;
+      try{
+        api=cmd=>cmd==='version'?Promise.reject(Error('模拟一次中断')):original(cmd);
+        await readVersion();
+        streamController.abort();
+      }finally{api=original}
+    });
+    await p.waitForFunction(()=>connected&&versionInfo.state==='error');
+    ok(commands.filter(c=>c==='stream').length>streamCount&&commands.filter(c=>c==='upgrade').length===previousInstalls+2,
+      'a failed status read and dropped telemetry recover without a second install request');
     ok((await p.locator('#updateMessage').innerText()).includes('未更改'),'simulated update failure keeps current version visible');
+    const checksBeforeRetry=commands.filter(c=>c==='checkupdate').length;
+    await p.evaluate(async()=>{
+      const original=api;
+      try{
+        api=cmd=>cmd==='version'?Promise.reject(Error('模拟持续中断')):original(cmd);
+        for(let i=0;i<5;i++)await readVersion();
+      }finally{api=original}
+    });
+    await p.click('#refreshVersion');await p.waitForFunction(()=>!versionPending&&versionFailures===0);
+    ok(commands.filter(c=>c==='checkupdate').length===checksBeforeRetry&&commands.filter(c=>c==='upgrade').length===previousInstalls+2,
+      'manual recovery reads local status only after retries are exhausted');
   }
   await p.reload();await p.waitForSelector('.track');
   ok(await p.evaluate(()=>model.testing&&connected),'refresh resumes local session with the per-tab key');

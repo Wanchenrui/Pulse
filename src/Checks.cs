@@ -50,11 +50,81 @@ static class Checks
         Check(mixed.VideoActive&&mixed.MediaPlayback&&!mixed.MediaForeground&&!mixed.SecondaryPresenterVerified&&
             mixed.ProtectedMonitors.Length==3&&mixed.MediaPresenterPid==0&&double.IsNaN(mixed.MediaFps)&&media.Background.Length==0,
             "ambiguous multi-window browser protects both displays without attributing scroll FPS to video");
+        var secondWindow=new VisibleSurface(11,1,193,false);
+        foreach(var windows in new[]{new[]{w1,w2,secondWindow},new[]{secondWindow,w1,w2},new[]{w1,secondWindow,w2}})
+        {
+            var overlap=Observe(2200,windows);
+            Check(overlap.VideoActive&&!overlap.MediaForeground&&double.IsNaN(overlap.MediaFps)&&media.Background.Length==0,
+                "spanning browser plus another window on the first display, independent of order");
+        }
+        var unrelated=new Sample{Surfaces=[w1,w2,secondWindow,new(14,3,131,false)],ForegroundPid=14,
+            DecodePids=[12,14],ForegroundFrames=true,PresentPid=14,FrameChain=8,Fps=24,P99=42};
+        media.Resolve(unrelated,graph.All,2500,true,2500);
+        media.Finish(unrelated,graph,setup,2500);
+        Check(unrelated.MediaForeground&&unrelated.MediaPresenterPid==14&&unrelated.MediaFps==24&&
+            unrelated.ProtectedMonitors.Length==3,"a different ambiguous browser does not suppress a unique foreground player");
         var held=Observe(4000);
         Check(!held.VideoActive&&held.ProtectedMonitors.Length==3&&double.IsNaN(held.MediaFps),
             "screen protection survives a short gap without inventing video evidence");
         Check(Observe(12000).ProtectedMonitors.Length==0,"screen protection expires after stable inactivity");
+        graph.All[14]=new(14,14,"PotPlayer.exe");
+        var software=new Sample{Scene="Media",ForegroundPid=14,Surfaces=[new(14,1,180,false),new(14,2,180,false)]};
+        media.FinishScreens(software,graph.All,true,setup,13000);
+        Check(software.VideoActive&&software.ProtectedMonitors.Length==2&&double.IsNaN(software.MediaFps),
+            "software player fallback covers both monitors without inventing frame evidence");
     }
+    static void CheckFeedbackHistory()
+    {
+        var history=new StutterHistory();
+        var s=new Sample{Time=10000,Locked=false,MediaP99=900,P99=500,MediaPresenterPid=11,
+            TopCpu="name-that-must-not-appear.exe",Problem="unrelated-note",AudioGlitches=20};
+        history.Observe(s,10000,null);
+        string Read(long at)=>string.Join(" ",history.Describe(at));
+        string none=Read(10100);
+        Check(none.Contains("播放 缺测，前台 缺测")&&none.Contains("音频中断增加 缺测")&&
+            !none.Contains(s.TopCpu)&&!none.Contains(s.Problem),"feedback omits identities and never borrows inactive presenters");
+        Check(history.Describe(10200).Length==0,"feedback context coalesces repeated hotkeys");
+        for(int i=0;i<30;i++)
+        {
+            s.Time=11000+i*1000;
+            s.MediaP99=i<14?200:42;s.VideoActive=true;s.OverlayProtected=true;
+            s.P99=17;s.FrameCount=70;s.ForegroundFrames=true;
+            s.AudioEventsAvailable=true;s.AudioGlitches=i<27?51:52;
+            s.Leases=i==25?1:0;
+            history.Observe(s,s.Time,new(){ObservedSample=s.Time-1000,Overlay="avoiding",Draws=9});
+        }
+        string full=Read(40100);
+        Check(full.Contains("15 条采样")&&full.Contains("1 条有进程调整")&&full.Contains("播放 42 ms，前台 17 ms")&&
+            full.Contains("音频中断增加 1 次")&&full.Contains("避让 15 条")&&full.Contains("绘制增加 0 次"),
+            "feedback shows the recent playback and HUD window without an expired outlier");
+        s.Time=45000;s.AudioGlitches=81;
+        history.Observe(s,45000,new(){ObservedSample=41000,Draws=400});
+        string delayed=Read(45200);
+        Check(delayed.Contains("有采样缺口")&&!delayed.Contains("增加 30 次")&&!delayed.Contains("391 次"),
+            "feedback neither bridges time gaps nor counts a stale HUD report");
+        s.Locked=true;
+        history.Observe(s,46000,null);
+        Check(Read(47000).Contains("缺少及时"),"screen lock drops earlier feedback context");
+    }
+    static void CheckRecordingSpace()
+    {
+        var g=new RecordingSpace();
+        const long m=RecordingSpace.MiB;
+        Check(g.Due(0)&&!g.Refresh(0,700*m)&&!g.Paused&&!g.Due(29999)&&g.Due(30000),
+            "history disk budget is checked at a bounded cadence");
+        Check(g.Refresh(30000,200*m)&&g.Paused&&g.CanWriteStatus&&!g.Refresh(60000,450*m)&&g.Paused&&
+            g.Refresh(90000,512*m)&&!g.Paused,"low disk suspends optional history with recovery hysteresis");
+        Check(g.Refresh(120000,8*m)&&!g.CanWriteStatus&&!g.Refresh(150000,-1)&&g.Paused&&!g.CanWriteStatus,
+            "critically low space suppresses status and an unknown reading cannot resume writes");
+        g.BackOff(151000);
+        Check(g.Failures==1&&g.Paused&&!g.Due(180999)&&g.Due(181000)&&g.Refresh(181000,700*m)&&g.CanWriteStatus,
+            "disk-full error backs off and recovers without sticky error state");
+        Check(RecordingSpace.Full(new IOException("",unchecked((int)0x80070070)))&&
+            RecordingSpace.Full(new IOException("",unchecked((int)0x80070027)))&&
+            !RecordingSpace.Full(new IOException("",unchecked((int)0x80070020))),
+            "full volume is distinguished from permission and sharing failures");
+    }
+
     static void CheckArchive(){
         var prior=App.Data;
         string scratch=Path.Combine(prior,"test-"+Guid.NewGuid().ToString("N"));
@@ -237,6 +307,8 @@ static class Checks
             }
             if(App.Testing)CheckArchive();
             CheckMediaScreens();
+        CheckFeedbackHistory();
+        CheckRecordingSpace();
             var oldFocus=new ForegroundPlane{ForegroundEpoch=2,IdentityResolved=1};
             var currentFocus=oldFocus;
             var focusTest=new SeqPlane<ForegroundPlane>();

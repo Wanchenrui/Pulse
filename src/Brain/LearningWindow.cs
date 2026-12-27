@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Diagnostics;
 
 namespace Pulse;
 
@@ -15,6 +16,23 @@ internal readonly record struct CandidateLoad(Guid Key, double Cores, int Count,
 internal readonly record struct WindowResult(LearningAction Action, DecisionContext Features,
     Guid Key, double BeforeMs, double AfterMs, double Reward, double Weight);
 
+// Present statistics cover the previous 3 seconds. Bound the capture by the fast
+// sampler's own timestamps, since two equally spaced policy ticks can read samples
+// with different ages. Replays without that clock include the 600 ms age allowance.
+internal readonly record struct FrameStamp(long ObservedMs, long Start, long Published, double Fps, double P50)
+{
+    internal static FrameStamp None => new(-1, 0, 0, 0, 0);
+    internal FrameStamp(Sample s, long now) : this(now, s.FrameSampleQpc, s.FramePublishQpc, s.Fps, s.P50) { }
+    internal bool Valid => Start == 0 && Published == 0 || Start > 0 && Published >= Start;
+    internal bool Follows(in FrameStamp prior) => ObservedMs - prior.ObservedMs is >= 500 and <= 1800 &&
+        (Start == 0 && prior.Start == 0 || prior.Start > 0 && Start > prior.Published);
+    internal bool Disjoint(in FrameStamp first) => Start > 0 && first.Published > 0
+        ? Start - first.Published >= 3 * Stopwatch.Frequency
+        : Start == 0 && first.Published == 0 && ObservedMs - first.ObservedMs >= 3600;
+    internal bool CadenceChanged(Sample s) => s.MediaForeground &&
+        (Math.Abs(s.Fps / Fps - 1) > .30 || Math.Abs(s.P50 / P50 - 1) > .30);
+}
+
 /// <summary>
 /// Compare a short robust baseline with the final eight seconds of a ten-second window.
 /// The 1 Hz snapshots overlap: they yield ONE observation per complete window, never
@@ -24,9 +42,11 @@ internal readonly record struct WindowResult(LearningAction Action, DecisionCont
 internal sealed class LearningWindow
 {
     private readonly double[] before = new double[5], after = new double[10];
+    private readonly FrameStamp[] captures = new FrameStamp[5];
     private int head, count, used;
-    private long prior = -1, started;
-    private double median, purity, referenceFps, baselineRate, otherWorkers;
+    private long started;
+    private FrameStamp prior = FrameStamp.None, reference;
+    private double median, purity, baselineRate, otherWorkers;
     private ContextIdentity identity;
     private CandidateLoad target;
     private DecisionContext features;
@@ -35,8 +55,8 @@ internal sealed class LearningWindow
     internal bool Evaluating => comparing && action != LearningAction.Observe;
     internal string Rejection { get; private set; } = "";
 
-    internal static bool HasTiming(Sample s) => s.ComparableFrames ||
-        s.MediaForeground && !s.Locked && !s.InvalidContext && !s.IsLoadingScreen && s.ForegroundFrames &&
+    internal static bool HasTiming(Sample s) => !s.MediaForeground ? s.ComparableFrames :
+        !s.Locked && !s.InvalidContext && !s.IsLoadingScreen && s.ForegroundFrames &&
         s.Evidence == FrameEvidence.Valid && s.FrameCount >= 40 && s.Fps is >= 18 and <= 360 &&
         s.P50 is > 0 and <= 80 && s.P99 >= s.P50 && s.P99 <= 1000 && double.IsFinite(s.PhiStutter);
 
@@ -86,24 +106,41 @@ internal sealed class LearningWindow
     {
         count = head = used = 0;
         comparing = false;
-        prior = -1;
+        prior = FrameStamp.None;
         Rejection = reason;
+    }
+
+    private bool Skip(LearningAction requested, string reason)
+    {
+        // When no hint was issued the latest readings still belong in the rolling
+        // baseline. A failed intervention baseline must discard the entire window.
+        if (requested == LearningAction.Observe) Rejection = reason;
+        else Reset(reason);
+        return false;
     }
 
     // Calling Begin only after a successful, read-back verified acquisition prevents simulated
     // or half-completed hints from entering the intervention model.
     internal bool Begin(LearningAction requested, Sample s, in ContextIdentity id, in CandidateLoad load, long now)
     {
-        if (count < 3 || id != identity || prior != now || requested != LearningAction.Observe &&
+        int oldest = (head + before.Length - count) % before.Length;
+        if (count < 3 || id != identity || prior.ObservedMs != now || !prior.Disjoint(captures[oldest]) ||
+            captures[oldest].CadenceChanged(s) ||
+            requested != LearningAction.Observe &&
             (load.Key == Guid.Empty || load.Count <= 0 || !double.IsFinite(load.Cores) || load.Cores < .3))
-        { Reset("干预前稳定样本不足"); return false; }
+            return Skip(requested, "干预前稳定样本不足");
         median = Median(before.AsSpan(0, count));
         purity = Stability(before.AsSpan(0, count), median);
-        if (purity < .25) { Reset("干预前帧时间波动过大"); return false; }
+        // Three correlated readings of one long frame can dominate a five-point
+        // median with zero MAD. Both independent ends must agree with that median.
+        static bool Outlier(double value, double center) =>
+            Math.Abs(value - center) > Math.Max(5, .45 * Math.Min(value, center));
+        if (purity < .25 || Outlier(before[oldest], median) || Outlier(before[(head + before.Length - 1) % before.Length], median))
+            return Skip(requested, "干预前帧时间波动过大");
         target = load;
         features = DecisionContext.From(s, requested == LearningAction.Observe ? s.WorkerCores : load.Cores);
         action = requested;
-        referenceFps = s.Fps;
+        reference = prior;
         baselineRate = s.Down;
         otherWorkers = Math.Max(0, s.WorkerCores - load.Cores);
         comparing = true;
@@ -128,14 +165,21 @@ internal sealed class LearningWindow
         if (Confounded(s)) { Reset("外部干扰，跳过这段观测"); return false; }
         if (!double.IsFinite(s.WorkerCores) || s.WorkerCores < 0 || s.MediaForeground && !double.IsFinite(s.Down))
         { Reset("后台负载或播放网络读数不足"); return false; }
-        if (prior >= 0 && (identity != id || now - prior is < 500 or > 1800))
+        var stamp = new FrameStamp(s, now);
+        if (!stamp.Valid) { Reset("帧采样时间无效"); return false; }
+        if (prior.ObservedMs >= 0 && (identity != id || !stamp.Follows(prior)))
             Reset("前台、帧源、温控或采样周期变化");
+        // FPS covers a shorter interval than P50. Check both before adding to the
+        // baseline as well as during a comparison, including the acquisition tick.
+        if (prior.ObservedMs >= 0 && prior.CadenceChanged(s))
+            Reset("播放帧率变化，重新采集基线");
         identity = id;
-        prior = now;
+        prior = stamp;
         if (!Evaluating && load.Count != 0) { Reset("干预中，不把结果记作自然波动"); return false; }
         if (!Evaluating)
         {
             before[head] = value;
+            captures[head] = stamp;
             head = (head + 1) % before.Length;
             count = Math.Min(before.Length, count + 1);
         }
@@ -148,9 +192,8 @@ internal sealed class LearningWindow
         { Reset("目标退出、换批或负载突变"); return false; }
         if (Math.Abs(Math.Max(0, s.WorkerCores - load.Cores) - otherWorkers) > Math.Max(1, otherWorkers * .60))
         { Reset("其他后台负载发生突变"); return false; }
-        if (HybridJobScheduler.PossibleCap(referenceFps, s.Fps, s.P50, s.P95) ||
-            s.MediaForeground && (Math.Abs(s.Fps / referenceFps - 1) > .30 ||
-                baselineRate > 256 && double.IsFinite(s.Down) && (s.Down < baselineRate * .1 || s.Down > baselineRate * 4)))
+        if (HybridJobScheduler.PossibleCap(reference.Fps, s.Fps, s.P50, s.P95) || reference.CadenceChanged(s) ||
+            s.MediaForeground && baselineRate > 256 && (s.Down < baselineRate * .1 || s.Down > baselineRate * 4))
         { Reset("帧率上限、码率或播放状态变化"); return false; }
         long age = now - started;
         if (age <= 2000) return false;

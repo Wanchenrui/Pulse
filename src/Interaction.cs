@@ -181,7 +181,7 @@ static unsafe partial class Shell
     static void ScheduleHide()
     {
         if (!overBar && !overPanel && !dragging && !pressPending && drawer.Pressed < 0 && !activeMenu)
-            hideAt = Environment.TickCount64 + HudGeometry.LeaveMs;
+            hideAt = Math.Min(hideAt, Environment.TickCount64 + HudGeometry.LeaveMs);
     }
 
     static void Expand()
@@ -251,8 +251,9 @@ static unsafe partial class Shell
     static void Press(int x, int y)
     {
         if (!InputReady() || pressPending || dragging) return;
+        EndCover();
         dragPoint = new() { X = x, Y = y };
-        if (!ClientToScreen(Handle, ref dragPoint)) return;
+        if (!ClientToScreen(BarWindow, ref dragPoint)) return;
         pressedPill = frame.HorizonMode == 1;
         pressedSlot = HitSlot(x, y);
         int slop = HudGeometry.Px(5, dpiScale);
@@ -263,8 +264,8 @@ static unsafe partial class Shell
         dragRect = rect; dragMonitor = ScreenId; snapX = snapY = 0;
         pressPending = true; hideAt = Never;
         captureUntil = Environment.TickCount64 + 12000;
-        SetCapture(Handle);
-        if (GetCapture() != Handle) EndDrag(false);
+        SetCapture(BarWindow);
+        if (GetCapture() != BarWindow) EndDrag(false);
         else DragSink(true);
     }
 
@@ -272,7 +273,7 @@ static unsafe partial class Shell
     {
         if (!pressPending && !dragging) return;
         var pos = new Point { X = x, Y = y };
-        if (!InputReady() || !ClientToScreen(Handle, ref pos)) { EndDrag(false); return; }
+        if (!InputReady() || !ClientToScreen(BarWindow, ref pos)) { EndDrag(false); return; }
         captureUntil = Environment.TickCount64 + 12000;
         int dx = pos.X - dragPoint.X, dy = pos.Y - dragPoint.Y;
         int threshold = HudGeometry.Px(6, dpiScale);
@@ -295,7 +296,7 @@ static unsafe partial class Shell
         int top = HudGeometry.Snap(dragRect.T + dy, area.T, area.B - rect.H, scales[dragMonitor], ref snapY);
         if (left == rect.L && top == rect.T) return;
         rect = new(left, top, rect.W, rect.H);
-        if (!App.Offscreen) SetWindowPos(Handle, -1, left, top, 0, 0, 0x11);
+        if (!App.Offscreen) SetWindowPos(BarWindow, -1, left, top, 0, 0, 0x11);
     }
 
     static void EndDrag(bool commit)
@@ -304,12 +305,12 @@ static unsafe partial class Shell
         bool moved = dragging && (rect.L != dragRect.L || rect.T != dragRect.T);
         pressPending = dragging = false; captureUntil = Never;
         DragSink(false);
-        if (GetCapture() == Handle) ReleaseCapture();
+        if (GetCapture() == BarWindow) ReleaseCapture();
         if (!moved) return;
         if (!commit || dragMonitor >= screens.Count)
         {
             rect = dragRect;
-            if (!App.Offscreen) SetWindowPos(Handle, -1, rect.L, rect.T, 0, 0, 0x11);
+            if (!App.Offscreen) SetWindowPos(BarWindow, -1, rect.L, rect.T, 0, 0, 0x11);
             dirty = true;
             return;
         }
@@ -350,7 +351,7 @@ static unsafe partial class Shell
     {
         if (pressPending || dragging) { Move(x, y); return; }
         if (!InputReady()) return;
-        if (!trackingBar) trackingBar = Track(Handle, App.Config.Horizon.CeilingKiss && frame.HorizonMode == 1);
+        if (!trackingBar) trackingBar = Track(BarWindow, App.Config.Horizon.CeilingKiss && frame.HorizonMode == 1);
         hideAt = Never;
         if (!overBar)
         {
@@ -412,9 +413,15 @@ static unsafe partial class Shell
             if (msg == 0x14) return 1; // transparent background
             if (h == panel && panel != 0) return PanelProc(h, msg, w, l);
             if ((h == peekWindow || h == handoff) && h != 0 && msg == 0x84) return -1;
-            if (h == Handle && Handle != 0)
+            if (h == bitmapWindow && h != 0 && msg == 15 && bitmapBar != null)
             {
-                if (msg == taskbar && taskbar != 0) { if (!App.Offscreen) Shell_NotifyIconW(0, ref tray); return 0; }
+                bitmapBar.PaintClient(); return 0;
+            }
+            if ((h == Handle || h == bitmapWindow) && h != 0)
+            {
+                // Ignore delayed leave/click messages from the other surface.
+                if (h != BarWindow && msg is >= 0x200 and <= 0x215 or 0x2A1 or 0x2A3) return 0;
+                if (msg == taskbar && taskbar != 0) { if (h == Handle && !App.Offscreen) Shell_NotifyIconW(0, ref tray); return 0; }
                 int x = (short)(l & 0xFFFF), y = (short)((l >> 16) & 0xFFFF);
                 switch (msg)
                 {
@@ -442,7 +449,7 @@ static unsafe partial class Shell
                         else if (w == 2) ToggleExpanded();
                         else if (w == 3 && !App.Locked && !App.Off) Stutter();
                         return 0;
-                    case 0x84: return InputReady() ? 1 : -1;
+                    case 0x84: return h == BarWindow && InputReady() ? 1 : -1;
                     case 0x205: if (InputReady()) Popup(); return 0;
                     case 0x201: Press(x, y); return 0;
                     case 0x200: PointerMove(x, y); return 0;
@@ -453,7 +460,7 @@ static unsafe partial class Shell
                             App.Config.Horizon.CeilingKiss, dragging || pressPending, overBar, !InputReady()))
                         {
                             var pt = new Point { X = x, Y = y };
-                            if (ClientToScreen(Handle, ref pt)) ExpandUnderPointer(pt);
+                            if (ClientToScreen(BarWindow, ref pt)) ExpandUnderPointer(pt);
                         }
                         return 0;
                     case 0x2A3:
@@ -474,12 +481,14 @@ static unsafe partial class Shell
                         }
                         return 0;
                     case 0x7E: case 0x1A:
+                        if (h != Handle) return 0;
                         EndDrag(false); HidePop(); Monitors(); activeRegion = -1; dirty = true;
                         return 0;
                     case 0x2B1:
                         if (w == 7 || w == 8) { App.Locked = w == 7; SleepState(); }
                         return 0;
                     case 0x218:
+                        if (h != Handle) return 1;
                         if (w == 0x8013 && l != 0 && *(uint*)(l + 16) >= 4) { App.Off = *(int*)(l + 20) == 0; SleepState(); }
                         else if (w == 4 || w == 18) { App.Off = w == 4; SleepState(); }
                         return 1;

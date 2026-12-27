@@ -19,24 +19,9 @@ internal static partial class Test
     private static readonly Guid Target = AdaptivePolicy.KeyForPath(@"D:\batch\worker.exe");
     private static readonly CandidateLoad Heavy = new(Target, 4, 2, 123456);
 
-    // A three-second 24 Hz trace. Four short catch-up intervals compensate one slow
-    // frame, keeping both total duration and the most recent second at 24 Hz.
-    private static void MediaTrace(Sample sample, double longestMs)
-    {
-        const double period = 1000d / 24;
-        double[] intervals = new double[72];
-        Array.Fill(intervals, period);
-        intervals[7] = longestMs;
-        Array.Fill(intervals, (5 * period - longestMs) / 4, 8, 4);
-        Assert(intervals.Min() > 0 && Math.Abs(intervals.Sum() - 3000) < .001, "valid 24 Hz test timeline");
-        sample.Fps = 24;
-        sample.FrameCount = intervals.Length;
-        PresentListener.PacingFromIntervals(intervals, intervals.Length, out sample.Spikes,
-            out sample.P50, out sample.P95, out sample.P99, out sample.Low, out sample.PhiStutter, sample.Bins);
-    }
-
     private static void AdaptiveChecks(string folder)
     {
+        PressureChecks();
         static string Dir(string folder, string name)
         {
             string path = Path.Combine(folder, name);
@@ -245,17 +230,17 @@ internal static partial class Test
         void Prime()
         {
             window.Reset("");
-            for (int t = 1; t <= 4; t++) window.Tick(Timing(t * 1000), TestContext, default, t * 1000, true, out _);
-            Assert(window.Begin(LearningAction.Yield, Timing(4000), TestContext, Heavy, 4000), "synthetic action starts with clean baseline");
+            for (int t = 1; t <= 5; t++) window.Tick(Timing(t * 1000), TestContext, default, t * 1000, true, out _);
+            Assert(window.Begin(LearningAction.Yield, Timing(5000), TestContext, Heavy, 5000), "synthetic action starts with clean baseline");
         }
         Prime();
         int rewards = 0;
         WindowResult result = default;
-        for (int t = 5; t <= 14; t++)
+        for (int t = 6; t <= 15; t++)
         {
             var sample = Timing(t * 1000);
-            sample.P99 = t <= 6 ? 100 : 7;
-            sample.Low = t <= 6 ? 10 : 1000d / 7;
+            sample.P99 = t <= 7 ? 100 : 7;
+            sample.Low = t <= 7 ? 10 : 1000d / 7;
             if (window.Tick(sample, TestContext, Heavy, t * 1000, true, out result)) rewards++;
         }
         Check(rewards == 1 && result is { Action: LearningAction.Yield, BeforeMs: 10, Weight: > .99 } &&
@@ -267,7 +252,7 @@ internal static partial class Test
         {
             Prime();
             bool trained = false;
-            for (int t = 5; t <= 14; t++)
+            for (int t = 6; t <= 15; t++)
             {
                 long now = t * 1000;
                 var sample = Timing(now);
@@ -410,12 +395,12 @@ internal static partial class Test
         var audit = new BrainAudit(modelPath);
         using (var policy = new AdaptivePolicy(modelPath, audit))
         {
-            for (int t = 1; t <= 14; t++)
+            for (int t = 1; t <= 15; t++)
             {
                 var sample = Timing(t * 1000);
-                if (t > 4) { sample.P99 = 7; sample.Low = 1000d / 7; }
-                policy.Observe(sample, TestContext, t <= 4 ? default : Heavy, t * 1000, true);
-                if (t == 4) policy.Acquired(LearningAction.Yield, sample, TestContext, Heavy, t * 1000);
+                if (t > 5) { sample.P99 = 7; sample.Low = 1000d / 7; }
+                policy.Observe(sample, TestContext, t <= 5 ? default : Heavy, t * 1000, true);
+                if (t == 5) policy.Acquired(LearningAction.Yield, sample, TestContext, Heavy, t * 1000);
             }
             Check(policy.Model.Find(Target)!.YieldWins == 1 && policy.Model.Samples(LearningAction.Yield) == 1,
                 "intervention updates the model and target history from the same evidence");

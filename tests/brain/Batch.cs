@@ -330,30 +330,29 @@ finally:
             using (var small = new HybridJobScheduler(single, singleAudit))
             {
                 book.Learning = small.Learning;
-                void Playback(int frame, bool pressure)
+                void Playback(int frame)
                 {
                     Assert(!File.Exists(Path.Combine(folder, "stop")) && SceneClassifier.Foreground() == s.ForegroundPid,
                         "Single worker validation interrupted by foreground change or test timeout");
                     long now = t + frame * 1000L;
-                    MediaTrace(playback, pressure ? 180 : 48);
+                    MediaTrace(playback, 180, frame, 3, 5, 7);
                     playback.ActivityStamp = now;
                     book.RefreshActivity(playback, now);
                     small.Tick(playback, book, now, actual, "Synthetic playback", false, true, false,
                         ThermalStage.Normal, 1, 3, book.All[s.ForegroundPid].Birth, null);
                 }
-                Playback(0, false); Playback(1, false); Playback(2, true);
-                Playback(3, false); Playback(4, true); Playback(5, true);
-                Check(small.Count == 0, "single pressure spike and one-second pressure cannot change a worker");
-                Playback(6, true);
+                for (int i = 0; i <= 7; i++) Playback(i);
+                Check(small.Count == 0, "overlapping slow-frame evidence alone cannot change a worker");
+                Playback(8);
                 Check(small.Count == 1 && small.ActiveLeases[0].Pid == one && small.ActiveLeases[0].Flags == JobChange.Priority &&
                     JobNative.Inspect(small.ActiveLeases[0]) == JobResult.Ok,
                     "single verified child receives only a priority hint for sustained synthetic 24 FPS media contention");
-                for (int i = 7; i <= 16; i++) Playback(i, false);
+                for (int i = 9; i <= 18; i++) Playback(i);
                 Check(small.Count == 1 && small.Learning.Model.Samples(LearningAction.Yield) == 1 &&
                     small.Learning.Model.Find(target.ImageKey)?.YieldWins == 1,
                     "single worker plus synthetic P99 improvement feeds one measured before/after comparison");
                 playback.AudioPids = [one];
-                Playback(17, false);
+                Playback(19);
                 Check(small.Count == 0 && JobNative.Prepare(target, sets, t)?.Flags == JobChange.All,
                     "new audio attribution revokes the active hint and restores the child's original values");
                 book.Learning = null;
@@ -385,7 +384,7 @@ finally:
                 long fgBirth = book.All[s.ForegroundPid].Birth;
                 void AcquireTrial(long start)
                 {
-                    for (int i = 0; i < 3; i++)
+                    for (int i = -2; i < 3; i++)
                     {
                         Assert(!File.Exists(Path.Combine(folder, "stop")) && SceneClassifier.Foreground() == game.ForegroundPid,
                             "Efficiency validation interrupted by foreground change or test timeout");
@@ -472,7 +471,7 @@ finally:
             }
             evidence.Ensure(target.ImageKey, DateTimeOffset.UtcNow.ToUnixTimeSeconds())!.YieldWins = 5;
             long mixedStart = t + 90000;
-            for (int i = 0; i < 3; i++)
+            for (int i = -2; i < 3; i++)
             {
                 Assert(SceneClassifier.Foreground() == concurrent.ForegroundPid && !File.Exists(Path.Combine(folder, "stop")),
                     "Concurrent playback test interrupted");
