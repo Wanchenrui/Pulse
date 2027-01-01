@@ -16,7 +16,7 @@ internal sealed class SensorHub : IDisposable
 
     private readonly object gate=new();
     private readonly CpuCollector cpu=new();
-    private readonly IntelDtsWorker package=new();
+    private readonly IntelPackageWorker package=new();
     private readonly HwInfoCollector hw=new();
     private readonly HwInfoShared sm2=new();
     private readonly ProbeWorker latency=new();

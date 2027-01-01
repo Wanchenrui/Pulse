@@ -236,7 +236,7 @@ internal static partial class Checks
             if(args.Length>1 && args[0]=="--live" && int.TryParse(args[1],out int seconds) && seconds is >=22 and <=3600)
                 return Live(seconds,args.Contains("--load"),args.Contains("--nvml"),args.Contains("--require-etw"));
             SharedSensors();EngineCounters();PresentListener.TestTimelines(Check);
-            DirectTemperature();Identity();Storage();Wireless();Network();Notifications();LoopbackOnly();HubLoopback();
+            DirectTemperature();DirectPower();Identity();Storage();Wireless();Network();Notifications();LoopbackOnly();HubLoopback();
             Console.WriteLine($"Sensor invariants completed ({count})");
             return 0;
         }

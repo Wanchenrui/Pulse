@@ -109,11 +109,22 @@ static class Catalog
         "memory" or "available" or "pool" or "commit" or "forecast"=>"可用 "+N(s.Available,"0.0")+" / "+N(s.Total,"0.0")+" GiB\n提交 "+N(s.Committed,"0.0")+" / "+N(s.Limit,"0.0")+" GiB · 内核池 "+N(s.Pool)+" MiB\n"+s.GrowthTop,
         "workers" or "workerCores" or "workerMiB" or "topCpu"=>"计算进程 "+s.Workers+" · "+N(s.WorkerCores,"0.0")+" 核 · "+N(s.WorkerMiB)+" MiB\n"+s.TopCpu+"  "+N(s.TopCpuPct,"0.0")+"%\n"+s.GrowthTop,
         "mic" or "audio" or "battery"=>s.Audio+"  "+N(s.Volume)+"% · "+(s.AudioMuted==1?"输出静音":"")+"\n麦克风 "+Mic(s)+"\n"+s.Wireless,
+        "cpuPower"=>CpuPowerInfo(s),
         "gpu" or "gpuPower" or "gpuTemp" or "gpuMHz" or "vram" or "vramTemp" or "nvEnc" or "nvDec" or "fan" or "fanRpm" or "memMHz" or "limitMask"=>s.GpuSource+(s.GpuPowerAgeMs>=0?" · 本轮功耗读数延迟约 "+s.GpuPowerAgeMs+" ms":"")+"  "+N(s.GpuTemp)+"°C  "+N(s.GpuPower)+" W  "+N(s.GpuMHz)+" MHz\n显存 "+N(s.VramUsed,"0.0")+" / "+N(s.VramTotal,"0.0")+" GiB  "+N(s.VramTemp)+"°C\n解码 "+N(s.NvDec)+"% · 编码 "+N(s.NvEnc)+"% · "+s.GpuLimit+"\n"+s.VramTop,
         "down" or "up" or "tun" or "tunUp" or "netTop" or "ping" or "proxyPing" or "jitter" or "proxyJitter" or "loss" or "proxyLoss"=>"↓ "+Speed(s.Down)+"    ↑ "+Speed(s.Up)+"\nA "+N(s.Ping)+" ms · B "+N(s.ProxyPing)+" ms    "+s.Tun+"\n"+s.NetTop,
         _ when id=="drives" || id.StartsWith("disk",StringComparison.Ordinal)=>DiskInfo(id,s),
-        _=>"P 核 "+N(s.PCore)+"%  ·  E 核 "+N(s.ECore)+"%    DPC "+(double.IsFinite(s.Dpc)?DpcReading(s.Dpc)+"%":"—")+"\n"+N(s.CpuTemp)+"°C  "+N(s.CpuPower)+" W  "+N(s.CpuMHz)+" MHz\n"+s.CpuSource+" · "+s.TopCpu
+        _=>"P 核 "+N(s.PCore)+"%  ·  E 核 "+N(s.ECore)+"%    DPC "+(double.IsFinite(s.Dpc)?DpcReading(s.Dpc)+"%":"—")+"\n"+N(s.CpuTemp)+"°C  "+N(s.CpuPower)+" W  "+N(s.CpuMHz)+" MHz\n温度　"+s.CpuSource+" · "+s.TopCpu
     };
+    static string WithUnit(double value,string unit,string fmt="0")=>double.IsFinite(value)?N(value,fmt)+unit:"—";
+    static string CpuPowerInfo(Sample s)
+    {
+        if(!double.IsFinite(s.CpuPower))return string.IsNullOrWhiteSpace(s.CpuPowerSource)
+            ? "暂无 CPU 封装功耗读数" : s.CpuPowerSource;
+        string origin=string.IsNullOrWhiteSpace(s.CpuPowerSource)?"功耗来源未标明":s.CpuPowerSource;
+        string mean=s.CpuPowerWindowMs>0?$"{s.CpuPowerWindowMs} ms 内的封装平均功耗":"CPU 封装功耗";
+        string at=s.CpuPowerStamp>0?"    "+DateTimeOffset.FromUnixTimeMilliseconds(s.CpuPowerStamp).LocalDateTime.ToString("HH:mm:ss.fff"):"";
+        return origin+at+"\n"+mean+"\n封装温度 "+WithUnit(s.CpuTemp,"°C","0.#")+"    CPU 负载 "+WithUnit(s.Cpu,"%","0.#");
+    }
     static bool HasDisk(Sample s,int slot)=>s.DiskCount>=slot || s.DiskCount==0 && (slot==1 ?
         !string.IsNullOrEmpty(s.Disk1Name)||double.IsFinite(s.Disk1Temp)||double.IsFinite(s.Disk1Ops) :
         !string.IsNullOrEmpty(s.Disk2Name)||double.IsFinite(s.Disk2Temp)||double.IsFinite(s.Disk2Ops));
@@ -129,7 +140,6 @@ static class Catalog
 
     static string DiskInfo(string id,Sample s)
     {
-        static string WithUnit(double value,string unit,string fmt="0")=>double.IsFinite(value)?N(value,fmt)+unit:"—";
         string Line(int slot)
         {
             double temp=slot==1?s.Disk1Temp:s.Disk2Temp, life=slot==1?s.Disk1Life:s.Disk2Life, ms=slot==1?s.Disk1Ms:s.Disk2Ms;
@@ -161,6 +171,7 @@ static class Catalog
         {
             "phiStutter" => PhiReading(n),
             "dpc" => DpcReading(n),
+            "cpuPower" => N(n,"0.#"),
             _ => N(n, m.Unit is "GiB" or "ms" or "核" or "MiB/s" ? "0.#" : "0")
         };
         b.Severity=slot.Id switch{
@@ -210,7 +221,11 @@ static class Catalog
         }
         var h=board.Fast[idx];b.Count=Math.Min(h.Count,slot.Seconds);
         double max=m.Id=="vram"&&s.VramTotal>0?s.VramTotal:m.Max;
-        if(max==0){max=1;for(int j=0;j<b.Count;j++)if(h.At(j)>max)max=h.At(j);}
+        if(max==0 || m.Id=="cpuPower"){
+            max=Math.Max(1,max);
+            if(m.Id=="cpuPower"&&double.IsFinite(n))max=Math.Max(n,max);
+            for(int j=0;j<b.Count;j++)if(h.At(j)>max)max=h.At(j);
+        }
         b.Percent=(float)Math.Clamp(n/max*100,0,100);
         if(b.History.Length<300)b.History=new float[300];
         for(int j=0;j<b.Count;j++)b.History[b.Count-j-1]=(float)Math.Clamp(h.At(j)/max*100,0,100);

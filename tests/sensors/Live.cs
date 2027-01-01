@@ -42,6 +42,7 @@ internal static partial class Checks
         Console.WriteLine("Game/idle inputs are simulated. No games launched, no control operations and no external probe traffic.");
         long t0=Stopwatch.GetTimestamp();
         double[] latencies=new double[seconds];
+        int directPower=0;
         int gen=GC.CollectionCount(2), steady=0, visible=0, realFrames=0, signal=0;
         long maxAlloc=0, allocated=0;
         double cpuTime=proc.TotalProcessorTime.TotalMilliseconds, highestBandwidth=0;
@@ -82,6 +83,13 @@ internal static partial class Checks
                     thread.Start();
                 }
                 if(!game || !(s.CpuTemp<76) || s.Throttled || s.CpuStamp==0) busy=false;
+                if(s.CpuPowerSource==CpuPowerPoint.Rapl)
+                {
+                    if(!(s.CpuPower is >0 and <=1500 && s.CpuPowerWindowMs is >=250 and <=3500 &&
+                        s.CpuPowerStamp>0 && s.CpuPowerElapsed>0 && s.CpuEnergyDelta>0))
+                        throw new InvalidOperationException("Invalid direct power observation");
+                    directPower++;
+                }
                 double composition=frames?.DesktopRate()??double.NaN;
                 if(frames!=null) backend=frames.State;
                 if(double.IsFinite(composition)) realFrames++;
@@ -102,7 +110,7 @@ internal static partial class Checks
                     proc.Refresh();
                     Console.WriteLine($"{i,4} {(idle?"idle":game?"game":"daily"),5} WS={proc.WorkingSet64/1048576d:F2}MiB private={proc.PrivateMemorySize64/1048576d:F2}MiB " +
                         $"Tick={latency:F3}ms {alloc}B CPU={s.Cpu:F0} P/E={s.PCore:F0}/{s.ECore:F0} {s.CpuTemp:F0}C {s.CpuMHz:F0}MHz " +
-                        $"GPU={s.GpuTemp:F0}C {s.NvEnc:F0}/{s.NvDec:F0}% disks={s.DiskCount} {s.Disk1Label}={s.Disk1Temp}C/{s.Disk1Ops:F0}IOPS " +
+                        $"Package={s.CpuPower:F2}W ({s.CpuPowerSource}, {s.CpuPowerWindowMs}ms) GPU={s.GpuTemp:F0}C {s.NvEnc:F0}/{s.NvDec:F0}% disks={s.DiskCount} {s.Disk1Label}={s.Disk1Temp}C/{s.Disk1Ops:F0}IOPS " +
                         (s.DiskCount>1?$"{s.Disk2Label}={s.Disk2Temp}C/{s.Disk2Ops:F0}IOPS ":"")+
                         $"LAN={s.Down/1024:F2}MiB/s Top={s.NetTop.Length>0} volume={s.Volume:F0}% battery={s.Battery:F0}% DWM={composition:F1} " +
                         $"ETW-loss={lost}/{buffers} Gen2={GC.CollectionCount(2)-gen}");
@@ -126,6 +134,7 @@ internal static partial class Checks
         Console.WriteLine($"Main sensor Tick allocation after startup: sum={allocated}B max={maxAlloc}B. Whole test incl. workers, ETW, I/O and optional load: {cpu:F3} CPU ms/s.");
         Console.WriteLine($"Observed {signal}/{seconds} complete CPU/GPU/dual disk samples, {visible} rankings, {realFrames} DWM readings, " +
                           $"peak down={highestBandwidth/1024:F2}MiB/s, ETW events lost={lost}, real-time buffers lost={buffers}, Gen2 delta={GC.CollectionCount(2)-gen}");
+        Console.WriteLine($"Direct RAPL samples: {directPower}/{seconds}");
         if(load && thread==null) Console.WriteLine("Skipped load because the CPU guard did not confirm safe telemetry.");
         Check(wasIdle && resumed,"Local interface and CPU measurements resumed after idle");
         Check(signal>0,"System CPU groups and both desktop NVMe drives returned data");

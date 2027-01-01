@@ -308,6 +308,7 @@ static class Checks
         Check(Studio.CheckTimelineCursor(),"stream resumes by insertion, detecting wall-time aliases, cross-range cursors and a full wrap");
         static Sample Point(long time,int load,int room,int owner=1,int player=7,bool glitch=false)=>new(){
             Time=time,Cpu=load,Limit=64,Committed=64-room,GpuPowerStamp=time,
+            CpuPower=load+5,CpuPowerStamp=time-100,CpuPowerSource=CpuPowerPoint.Rapl,CpuPowerWindowMs=800+load,
             ForegroundFrames=true,ForegroundPid=owner,FrameEpoch=1,FrameChain=9,Fps=100+load,
             MediaPresenterPid=player,MediaChain=11,MediaFps=24,AudioGlitch=glitch
         };
@@ -322,6 +323,8 @@ static class Checks
               board.Fast[cpu].At(0)==10&&board.Slow[cpu].Count==0&&board.Fast[fps].At(0)==110&&
               board.Fast[media].At(0)==24&&board.Room[0]==2&&(board.Signals[0]&512)==0,
             "rollback drops both rings and a duplicate cannot replace the first row or erase an established owner");
+        Check(board.cpuPowerPoints[0]==new CpuPowerPoint(11900,810,CpuPowerPoint.Rapl),
+            "CPU power source and window follow the accepted sample on rollback, independent of GPU power");
         board.Push(Point(14000,30,4));board.Push(Point(15000,50,6));
         Check(board.Count==3&&board.Count5==1&&board.Times[1]==14000&&board.Times[2]==15000&&
               board.Times5[0]==10000&&board.Slow[cpu].At(0)==20&&board.Slow[fps].At(0)==120&&
@@ -351,6 +354,31 @@ static class Checks
               marks.Signals[3]>>22==8&&marks.Signals[4]>>22==0&&marks.Signals[5]>>22==4&&
               marks.Signals5[0]>>22==15&&(marks.Signals5[0]>>18&7)==1,
             "slow flags retain lost, late, truncated and loading observations without overwriting the final scene");
+    }
+    static void CheckPackagePower()
+    {
+        var board=new TelemetryBlackboard();
+        var s=new Sample{Time=15000,CpuPower=302.375,CpuPowerWindowMs=800,CpuPowerStamp=14820,
+            CpuPowerSource=CpuPowerPoint.Rapl,CpuSource="HWiNFO · DTS",CpuTemp=58};
+        board.Push(s);
+        var slot=new BarSlot();
+        s.CpuPower=271.25;s.Time+=1000;s.CpuPowerStamp+=1000;
+        board.Push(s);
+        Catalog.Fill(slot,new Slot("cpuPower"),s,board);
+        Check(slot.Value=="271.3"&&slot.History[0]==100&&slot.History[1] is >89 and <90&&slot.Percent is >89 and <90,
+            "Package power stays distinct above 253 watts and retains a fractional display");
+        var info=Catalog.Info("cpuPower",s);
+        Check(info.Contains("800 ms")&&info.Contains(CpuPowerPoint.Rapl)&&!info.Contains("HWiNFO"),
+            "The direct power detail does not inherit the separate temperature source");
+        s.CpuPower=double.NaN;s.CpuPowerSource="等待读数";s.Time+=1000;board.Push(s);
+        Check(Catalog.Info("cpuPower",s)=="等待读数"&&board.cpuPowerPoints[2]==default,
+            "A gap never carries the prior CPU sensor metadata");
+        Check(CpuPowerPoint.Create(1000,1000,CpuPowerPoint.Rapl,3501)==default&&
+            CpuPowerPoint.Create(2000,0,CpuPowerPoint.Rapl,3000)==default&&
+            CpuPowerPoint.Create(2000,0,CpuPowerPoint.Gadget,3000).Stamp==2000&&
+            CpuPowerPoint.Create(2000,1000,CpuPowerPoint.Gadget,3000)==default&&
+            CpuPowerPoint.Create(2000,1000,"unknown",3000)==default,
+            "Unknown, expired or inconsistent source and window combinations are omitted");
     }
     static void CheckArchive(){
         CheckRecordedFrames();
@@ -496,9 +524,10 @@ static class Checks
                     "bounded replay retains the newest 300 distinct timestamps with out-of-order replacements");
             }
             string livePath=Path.Combine(scratch,"hardware-"+zero.ToString("yyyyMMdd")+".csv");
-            File.WriteAllText(livePath,header.TrimEnd()+",commit,headroomMiB,signalMask,available\n"+
-                Row(55,"Competitive,3,前台提交,206,130,16,0,59,240,1,99.06,450,32768,2.25")+
-                Row(58,"Competitive,2,前台提交,221,160,11,0,59,240,1,91.2,3590.125,1,2.5"));
+            long energyTime=zero.AddSeconds(55).ToUnixTimeMilliseconds()-185;
+            File.WriteAllText(livePath,header.TrimEnd()+",commit,headroomMiB,signalMask,available,cpuPower,cpuPowerStamp,cpuPowerWindowMs,cpuPowerSource\n"+
+                Row(55,"Competitive,3,前台提交,206,130,16,0,59,240,1,99.06,450,32768,2.25,56.25,"+energyTime+",880,"+CpuPowerPoint.Rapl)+
+                Row(58,"Competitive,2,前台提交,221,160,11,0,59,240,1,91.2,3590.125,1,2.5,,0,0,"));
             using(var doc=JsonDocument.Parse(GameHistory.Fallback())){
                 var series=doc.RootElement.GetProperty("series");
                 Check(series.GetProperty("room")[0].GetDouble()==450d/1024&&
@@ -513,6 +542,12 @@ static class Checks
                     series.GetProperty("commitStamp")[60].GetInt64()==zero.AddSeconds(58).ToUnixTimeMilliseconds()&&
                     series.GetProperty("signals")[55].ValueKind==JsonValueKind.Null,
                     "event replay pairs the most recent commit sample with its own limit, never an old sparse slot");
+                Check(series.GetProperty("cpuPower")[60].GetDouble()==56.25 &&
+                    series.GetProperty("cpuPowerStamp")[60].GetInt64()==energyTime &&
+                    series.GetProperty("cpuPowerWindowMs")[60].GetInt32()==880 &&
+                    series.GetProperty("cpuPowerSource")[60].GetString()==CpuPowerPoint.Rapl &&
+                    series.GetProperty("cpuPowerStamp")[55].GetInt64()==0,
+                    "A later gap cannot substitute its origin or record time for an earlier valid package mean");
                 var stamps=doc.RootElement.GetProperty("offsetMs");
                 Check(stamps.GetProperty("commit")[60].GetInt32()==8000&&stamps.GetProperty("available")[60].GetInt32()==8000&&
                     stamps.GetProperty("available")[55].ValueKind==JsonValueKind.Null,
@@ -528,6 +563,7 @@ static class Checks
         string report=Path.Combine(App.Data,"selftest.txt");
         try{
             UpdateManifest.SelfTest(Check);
+            CheckPackagePower();
             var c=new Settings();
             Check(c.Validate()==null,"default schema");
             var saved=JsonSerializer.Serialize(c,Json.Default.Settings);

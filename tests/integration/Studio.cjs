@@ -153,6 +153,10 @@ assert(dir&&fs.existsSync(dir),'Pass a temporary test directory');
      'incremental samples remain aligned and bounded');
   ok(commands.filter(c=>c==='init').length===1&&!commands.includes('live')&&!commands.includes('fast'),'no one-second full-sample polling');
   if(fixture){
+    ok(await p.evaluate(()=>series.cpuPowerStamp.length===300&&series.time.every((t,i)=>
+        series.cpuPowerStamp[i]===t-200&&series.cpuPowerWindowMs[i]===1000&&series.cpuPowerSource[i]==='模拟封装功耗')&&
+        model.sample.cpuPowerStamp===model.sample.time-200&&$('#vitalCpu').title.includes('1000 ms 均值')),
+      'package watt measurements keep their original end, duration and source across init and compressed deltas');
     ok(amount.transferBytes>0&&amount.bytesPerSecond<1024,'compressed synthetic telemetry remains under 1 KiB/s');
     await p.evaluate(()=>api('hide'));
     await p.waitForTimeout(1100);
@@ -176,6 +180,15 @@ assert(dir&&fs.existsSync(dir),'Pass a temporary test directory');
   if(fixture){
     await p.click('#pause');
     await p.keyboard.press('ArrowLeft');
+    ok(await p.evaluate(()=>{
+      const current=domain,before=model.sample.cpuPowerSource;
+      try{
+        domain=0;model.sample.cpuPowerSource='当前来源不应进入定格';renderDetails();
+        const stamp=series.cpuPowerStamp[pin],note=$('#detail').textContent;
+        return note.includes('模拟封装功耗')&&note.includes('1000 ms 均值')&&note.includes(clock(stamp))&&
+          !note.includes(model.sample.cpuPowerSource);
+      }finally{domain=current;model.sample.cpuPowerSource=before;renderDetails()}
+    }),'frozen CPU panel uses the selected energy interval, never a later live source');
     ok(await p.evaluate(()=>paused&&pin===series.time.length-2),'keyboard follows a replay opened by the pause button');
     await p.click('[data-group="1"]');await p.keyboard.press('ArrowRight');
     ok(await p.evaluate(()=>paused&&pin===series.time.length-1),'keyboard remains usable after changing replay lanes');
@@ -183,6 +196,18 @@ assert(dir&&fs.existsSync(dir),'Pass a temporary test directory');
     ok(await p.evaluate(()=>pin===series.time.length-1),'replay does not hijack a focused select control');
     await p.click('[data-group="0"]');await p.keyboard.press('Escape');
     ok(await p.evaluate(()=>!paused&&!archive),'Escape returns to live after leaving the chart');
+  }
+  if(fixture){
+    await p.click('#vitalCpu');
+    ok(await p.evaluate(()=>keys().includes('cpuPower')&&keys().includes('cpuTemp')&&keys().includes('pCore')&&keys().includes('eCore')),
+      'the processor card includes package watts while keeping both core classes');
+    await p.keyboard.press('Control+k');await p.fill('#cmdInput','rapl');await p.keyboard.press('Enter');
+    ok(await p.evaluate(()=>keys().includes('cpuPower')&&keys().includes('gpuPower')&&domain===0),
+      'thermal and wattage comparison is directly searchable');
+    await p.keyboard.press('Control+k');await p.fill('#cmdInput','简洁双栏');await p.keyboard.press('Enter');
+    ok(await p.evaluate(()=>tab===1&&document.activeElement===$('#pillLeft')&&!dirty),
+      'compact HUD command focuses the left reading without edits');
+    await clickTab(0);await p.click('[data-group="0"]');
   }
   const chart=p.locator('#chart');
   if(fixture){
@@ -566,6 +591,8 @@ assert(dir&&fs.existsSync(dir),'Pass a temporary test directory');
     await p.click('[data-group="6"]');
   }
   await p.selectOption('#scale','slow');await p.waitForFunction(()=>!switching&&range==='slow');
+  ok(await p.evaluate(()=>!('cpuPowerStamp' in series)&&!('cpuPowerWindowMs' in series)&&!('cpuPowerSource' in series)),
+     'a five-second average is never given a single hardware interval');
   ok(await p.evaluate(()=>document.querySelector('#readMode').textContent==='5 秒均值'&&document.querySelector('#detailTitle').textContent==='实时读数'),
     'five-second means and live readings are visibly distinct');
   await p.waitForFunction(()=>model.series.time.length>0);
@@ -798,6 +825,15 @@ assert(dir&&fs.existsSync(dir),'Pass a temporary test directory');
     await p.click('#discard');await confirm(true);await waitText('#save','已同步');
   }
   await shot('workshop');
+  await p.selectOption('#pillLeft','cpuPower');
+  await p.selectOption('#pillRight','cpuTemp');
+  ok(await p.evaluate(()=>config.profiles[page].pillLeft==='cpuPower'&&config.profiles[page].pillRight==='cpuTemp'&&
+    JSON.stringify(config.profiles[page].slots)===JSON.stringify(saved.profiles[page].slots)&&dirty)&&
+    JSON.stringify(previous)===JSON.stringify(config()),
+    'compact power and temperature are a draft independent of expanded slots and the on-disk settings');
+  await p.click('#pillSwap');
+  await p.waitForFunction(()=>$('#pillLeft').value==='cpuTemp'&&$('#pillRight').value==='cpuPower');
+  await shot('compact-power');
   for(const id of ['obsidian-glass','porcelain-light','tactical-oled']){
     await p.click('#themes button[data-theme="'+id+'"]');await p.waitForSelector('#preview .'+id+'.rendered');
     ok(await p.evaluate(()=>{
@@ -823,6 +859,14 @@ assert(dir&&fs.existsSync(dir),'Pass a temporary test directory');
     await p.click('[data-profile="0"]');
   }
   const edited=config();
+  ok(edited.profiles[0].pillLeft==='cpuTemp'&&edited.profiles[0].pillRight==='cpuPower'&&
+    edited.profiles.slice(1).every((v,i)=>v.pillLeft===(previous.profiles[i+1].pillLeft??'cpu')&&
+      v.pillRight===(previous.profiles[i+1].pillRight??'gpu'))&&
+    await p.evaluate(async()=>{
+      const result=(await api('init')).config;
+      return result.profiles[0].pillLeft==='cpuTemp'&&result.profiles[0].pillRight==='cpuPower'&&
+        result.revision===config.revision;
+    }),'compact readings survive native validation, saving and an independent readback for the edited profile only');
   ok(edited.profiles[0].slots.length===previous.profiles[0].slots.length+1&&edited.profiles[0].theme==='porcelain-light'&&
     edited.profiles[0].slots[3].id===previous.profiles[0].slots[1].id,'native configuration matches drag order and theme');
   await p.waitForFunction(()=>document.documentElement.dataset.theme==='porcelain-light');

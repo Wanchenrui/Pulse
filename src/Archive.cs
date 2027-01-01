@@ -12,16 +12,23 @@ internal readonly ref struct ReplayRow
     readonly ReadOnlySpan<Range> cells;
     readonly ReadOnlySpan<int> columns;
     internal readonly long Time,PowerStamp;
+    internal readonly CpuPowerPoint CpuPower;
     internal readonly double Room;
     internal readonly int Flags;
     internal readonly bool Legacy,Foreground,Compositor,GameScene,GameConfirmed;
 
     internal ReplayRow(ReadOnlySpan<char> text,ReadOnlySpan<Range> fields,ReadOnlySpan<int> map,
-        long time,bool legacy,int scene,int source,int game,int powerIndex=-1,int roomIndex=-1,int maskIndex=-1)
+        long time,bool legacy,int scene,int source,int game,int powerIndex=-1,int roomIndex=-1,int maskIndex=-1,
+        int cpuStamp=-1,int cpuWindow=-1,int cpuOrigin=-1)
     {
         line=text;cells=fields;columns=map;Time=time;Legacy=legacy;
         PowerStamp=powerIndex>=0 && powerIndex<fields.Length && long.TryParse(text[fields[powerIndex]],out var stamp)
             && Sample.ValidStamp(stamp,time,4000) ? stamp : 0;
+        CpuPower=(uint)cpuStamp<fields.Length && (uint)cpuWindow<fields.Length && (uint)cpuOrigin<fields.Length &&
+            long.TryParse(text[fields[cpuStamp]],out long cpuAt) && int.TryParse(text[fields[cpuWindow]],out int interval)
+            ? CpuPowerPoint.Create(cpuAt,interval,text[fields[cpuOrigin]] switch {
+                CpuPowerPoint.Rapl=>CpuPowerPoint.Rapl, CpuPowerPoint.Gadget=>CpuPowerPoint.Gadget,_=>null
+            },time) : default;
         Room=roomIndex>=0 && roomIndex<fields.Length &&
             double.TryParse(text[fields[roomIndex]],NumberStyles.Float,CultureInfo.InvariantCulture,out var mib) &&
             double.IsFinite(mib) && mib>=0 ? mib/1024 : double.NaN;
@@ -103,6 +110,9 @@ internal static class ReplayCsv
             int source=legacy?-1:Array.IndexOf(keys,"Source");
             int game=legacy?-1:Array.IndexOf(keys,"gameForeground");
             int powerIndex=legacy?-1:Array.IndexOf(keys,"gpuPowerStamp");
+            int cpuStamp=legacy?-1:Array.IndexOf(keys,"cpuPowerStamp");
+            int cpuWindow=legacy?-1:Array.IndexOf(keys,"cpuPowerWindowMs");
+            int cpuOrigin=legacy?-1:Array.IndexOf(keys,"cpuPowerSource");
             int roomIndex=legacy?-1:Array.IndexOf(keys,"headroomMiB");
             int maskIndex=legacy?-1:Array.IndexOf(keys,"signalMask");
             if(!legacy && (source<0 || scene<0))return;
@@ -129,7 +139,7 @@ internal static class ReplayCsv
                 if(stamp<first || stamp>last)continue;
                 int n=line.Split(cells,',');
                 if(n!=keys.Length && !(oldHeader && n==keys.Length+1 && line[cells[n-1]].Length==1 && (line[cells[n-1]][0] is '0' or '1')))continue;
-                visit(new ReplayRow(line,cells[..n],map,stamp,legacy,scene,source,game,powerIndex,roomIndex,maskIndex));
+                visit(new ReplayRow(line,cells[..n],map,stamp,legacy,scene,source,game,powerIndex,roomIndex,maskIndex,cpuStamp,cpuWindow,cpuOrigin));
             }
         }catch(IOException){}catch(UnauthorizedAccessException){}
     }
@@ -148,6 +158,7 @@ static class Archive
         readonly long[] updated=new long[Catalog.All.Length];
         long foregroundAt=-1;
         internal long PowerStamp;
+        internal CpuPowerPoint CpuPower;
         internal double Room=double.NaN;
         internal int CommitFlags=-1;
         internal long CommitStamp;
@@ -163,6 +174,7 @@ static class Archive
                 any=true;
                 if(row.Time>=updated[i]){
                     Values[i]=value;updated[i]=row.Time;
+                    if(Catalog.All[i].Id=="cpuPower")CpuPower=row.CpuPower;
                     if(Catalog.All[i].Id=="gpuPower")PowerStamp=row.PowerStamp;
                     if(Catalog.All[i].Id=="commit"){
                         Room=row.Room;CommitFlags=row.Flags;CommitStamp=row.Time;
@@ -233,6 +245,15 @@ static class Archive
             w.WriteStartObject();w.WriteNumber("stamp",stamp);w.WriteString("source",string.Join(" / ",sources));w.WriteNumber("samples",buckets.Count);
             w.WriteStartObject("series");w.WriteStartArray("time");
             for(long i=center-60;i<=center+18;i++)w.WriteNumberValue(i*10000+5000);
+            w.WriteEndArray();
+            w.WriteStartArray("cpuPowerStamp");
+            for(long i=center-60;i<=center+18;i++)w.WriteNumberValue(buckets.TryGetValue(i,out var at)?at.CpuPower.Stamp:0);
+            w.WriteEndArray();
+            w.WriteStartArray("cpuPowerWindowMs");
+            for(long i=center-60;i<=center+18;i++)w.WriteNumberValue(buckets.TryGetValue(i,out var window)?window.CpuPower.WindowMs:0);
+            w.WriteEndArray();
+            w.WriteStartArray("cpuPowerSource");
+            for(long i=center-60;i<=center+18;i++)w.WriteStringValue(buckets.TryGetValue(i,out var origin)?origin.CpuPower.Source:null);
             w.WriteEndArray();
             w.WriteStartArray("gpuPowerStamp");
             for(long i=center-60;i<=center+18;i++)w.WriteNumberValue(buckets.TryGetValue(i,out var power)?power.PowerStamp:0);

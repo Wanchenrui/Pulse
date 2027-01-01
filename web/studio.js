@@ -115,6 +115,7 @@ function aetherOf(src){
 function ensureHorizon(c){
   c.horizon=Object.assign({pinned:false,ceilingKiss:true,topEdgeWheel:true,singleKeyPeek:true,peekKey:'ScrollLock',capsuleSeconds:4},c.horizon||{});
   c.brain=Object.assign({daily:true,learning:true,gameMemory:true,allowJobAssignment:false,whitelist:[],rules:[]},c.brain||{});
+  for(const p of c.profiles??[]){p.pillLeft??='cpu';p.pillRight??='gpu'}
   return c;
 }
 function renderAetherStrip(){
@@ -256,6 +257,7 @@ function draftChanges(){
     auto:'按场景切换',dodge:'自动收起',logging:'本地记录',gamePassThrough:'同屏隐藏',fullGpu:'完整显卡诊断',lite:'轻量绘制',
     reduceMotion:'减少动态效果',direct:'线路 A',proxy:'线路 B',dock:'停靠位置',horizon:'悬浮条',topEdgeWheel:'滚轮切换',
     peekKey:'速览按键',singleKeyPeek:'按住速览',ceilingKiss:'停留展开',pinned:'固定展开',name:'布局名称',theme:'配色',
+    pillLeft:'收起左栏',pillRight:'收起右栏',
     cut:'展开圆角',opacity:'底色不透明度',refraction:'边线深浅',scenes:'场景',id:'名称',style:'显示方式',width:'宽度',seconds:'秒数',
     enabled:'启用',scene:'场景',metric:'指标',threshold:'触发值',release:'恢复值',releaseSeconds:'恢复等待',action:'动作'
   };
@@ -264,6 +266,7 @@ function draftChanges(){
     if(typeof x==='boolean')return x?'开':'关';
     if(Array.isArray(x))return x.map(v=>k==='scenes'?scenes[v]||v:v).join('、')||'空';
     if(k==='theme')return themes[themeId(x)];
+    if(k==='pillLeft'||k==='pillRight')return pillName(x);
     if(k==='page')return config.profiles[x]?.name||x;
     if(k==='monitor')return x?'副屏 '+x:'主屏';
     if(k==='style')return styles[x]||x;
@@ -384,13 +387,22 @@ async function reconcile(merge){
       if(eq(base,theirs))return mine;
       if(k==='profiles'&&mine.length===theirs.length)return mine.map((p,i)=>combine(base[i],p,theirs[i]));
       if(mine&&theirs&&typeof mine==='object'&&!Array.isArray(mine)){
-        return Object.fromEntries(Object.keys(theirs).map(key=>[key,combine(base[key],mine[key],theirs[key],key)]));
+        const result=Object.fromEntries(Object.keys(theirs).map(key=>[key,combine(base[key],mine[key],theirs[key],key)]));
+        // Separate windows may select the same reading for opposite sides.
+        // Keep the draft pair together only if a field-wise merge duplicates it.
+        if(hasOwn(result,'pillLeft')&&result.pillLeft===result.pillRight){
+          conflicts.push('收起双栏');
+          result.pillLeft=mine.pillLeft;
+          result.pillRight=mine.pillRight;
+        }
+        return result;
       }
       conflicts.push(k);
       return mine;
     }
     const combined=combine(saved,config,fresh);
-    if(conflicts.length&&!await ask('有 '+conflicts.length+' 项被同时更改。继续会把草稿里的这些设置放回编辑区，仍需核对后点“应用修改”。','保留冲突项的草稿值','保留并核对'))return;
+    const duplicate=conflicts.includes('收起双栏')?'合并后左右栏会重复，将保留草稿中的这一对读数。':'';
+    if(conflicts.length&&!await ask('有 '+conflicts.length+' 项被同时更改。'+duplicate+'继续会把草稿里的这些设置放回编辑区，仍需核对后点“应用修改”。','保留冲突项的草稿值','保留并核对'))return;
     saved=fresh;
     config=structuredClone(combined);
     $('#conflict').hidden=true;
@@ -430,6 +442,7 @@ function requestedPage(ticket){
 function appendRows(tail){
   const dest=model.series;
   const fields=['time','gpuPowerStamp',...model.columns,'signals','room'];
+  if(range!=='slow')fields.push('cpuPowerStamp','cpuPowerWindowMs','cpuPowerSource');
   for(const [k,id] of fields.entries()){
     if(id==='gpuPowerStamp'&&range==='slow')continue;
     if(tail.reset||!dest[id])dest[id]=[];

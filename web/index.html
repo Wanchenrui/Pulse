@@ -215,7 +215,25 @@
     </div>
     <div class="preview-stage">
       <div class="row"><b>悬浮条预览</b><span id="width"></span></div>
-      <div id="capsule"></div>
+      <div id="pillEditor" role="group" aria-labelledby="pillTitle" aria-describedby="pillGuide">
+        <div class="pill-intro"><b id="pillTitle">收起双栏</b><span id="pillHint">按布局保存 · 预警优先</span></div>
+        <div class="pill-fields">
+          <label><span>左栏</span><select id="pillLeft" aria-label="收起时左栏" aria-describedby="pillGuide pillHint"></select></label>
+          <button type="button" id="pillSwap" title="交换左右栏" aria-label="交换左右栏"><i data-icon="compare"></i></button>
+          <label><span>右栏</span><select id="pillRight" aria-label="收起时右栏" aria-describedby="pillGuide pillHint"></select></label>
+        </div>
+        <div id="capsule"><canvas role="img"></canvas></div>
+        <div class="pill-actions">
+          <button type="button" id="pillRestore" title="还原本布局已应用的双栏" aria-label="还原本布局已应用的双栏" hidden><i data-icon="undo"></i></button>
+          <button type="button" id="pillReset" title="恢复本布局的 CPU 和 GPU 负载" aria-label="恢复默认双栏，左侧 CPU 负载，右侧 GPU 负载">恢复默认</button>
+        </div>
+        <div id="pillPinned" hidden>
+          <i data-icon="pin"></i><span id="pillPinGuide"></span>
+          <button type="button" id="pillTogglePin" aria-describedby="pillPinGuide">取消固定</button>
+        </div>
+        <span id="pillGuide" class="sr-only">收起时显示本布局的两项读数。选择另一栏的同一指标会自动交换。预警和采样状态优先显示。</span>
+        <span id="pillNotice" class="sr-only" role="status"></span>
+      </div>
       <div id="preview" role="group" aria-label="展开预览，可拖动组件排序"></div>
       <div id="hint">选择读数或拖动排序</div>
     </div>
@@ -223,7 +241,7 @@
   </div>
   <div class="columns">
     <div class="panel">
-      <div class="row"><h2>显示项目 <span id="slotCount" class="small"></span></h2><button id="add"><i data-icon="plus"></i>添加读数</button></div>
+      <div class="row"><h2>展开读数 <span id="slotCount" class="small"></span></h2><button id="add"><i data-icon="plus"></i>添加读数</button></div>
       <div class="slot-head"><span>次序</span><span>读数</span><span>显示方式</span></div><div id="slots"></div>
     </div>
     <div class="settings-stack">

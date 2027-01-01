@@ -130,6 +130,7 @@ static unsafe class App
             Time=t, Cpu=28+wave*5+random.NextDouble()*10+(i%38==0?20:0),
             PCore=45+wave*8+random.NextDouble()*11, ECore=18+Math.Cos(i/5.0)*6+random.NextDouble()*8,
             CpuTemp=46+wave*2, CpuPower=59+random.NextDouble()*12, CpuMHz=5480+random.Next(120),
+            CpuPowerStamp=t-200, CpuPowerWindowMs=1000, CpuPowerSource=CpuPowerPoint.Demo,
             CpuSource="Intel DTS · PawnIO", CpuClockSource="验证会话 · 模拟频率", CpuStamp=t-200, Dpc=.4+random.NextDouble()*.75,
             Gpu=49+Math.Cos(i/4.0)*5+Math.Sin(i/15.0)*8+random.NextDouble()*5,
             GpuTemp=52+Math.Sin(i/15.0)*1.5, GpuPower=122+random.NextDouble()*20, GpuPowerStamp=t-700,

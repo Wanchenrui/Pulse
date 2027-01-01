@@ -5,7 +5,7 @@ const vm=require('node:vm'),assert=require('node:assert/strict'),fs=require('nod
 const file=path.resolve(__dirname,'../../web/research.js');
 const code=fs.readFileSync(file,'utf8'),marker='function appendIntervalStats(';
 assert.equal(code.split(marker).length,2,'Expected one interval entry point');
-const metrics={cpu:['CPU','%'],gpu:['GPU','%'],p99:['前台 P99','ms'],gpuPower:['显卡功耗','W']};
+const metrics={cpu:['CPU','%'],gpu:['GPU','%'],p99:['前台 P99','ms'],gpuPower:['显卡功耗','W'],cpuPower:['CPU 功耗','W']};
 const context={
   window:{},series:{},range:'fast',archive:null,labels:metrics,
   finite:Number.isFinite,num:(v,d)=>String(+v.toFixed(d)),digits:()=>1,
@@ -73,6 +73,8 @@ console.log('PASS scattered pairs retain index, extremes, missing rows, influenc
 
 const t=Date.UTC(2026,11,31,23,59,59,475);
 context.series={time:[t,t+1000,t+2000,t+3000],cpu:[3,0,6,9],gpu:[1,2,3,4],
+  cpuPower:[0,73.25,null,24.25],cpuPowerStamp:[t-170,t+820,t+1820,t+2870],
+  cpuPowerWindowMs:[0,835,1050,850],cpuPowerSource:['HWiNFO Gadget','Intel RAPL · PawnIO','unknown','模拟封装功耗'],
   p99:[null,2.125,null,8],gpuPower:[102,114,109,122],gpuPowerStamp:[t-300,t+700,0,t+2800],
   room:[null,.0000390625,0,null],signals:[99,0,null,1]};
 const source=[[3,0,6,9],[1,2,3,4]],base=selectionSummary(['cpu','gpu'],source,0,3);
@@ -116,6 +118,14 @@ pro(true);context.window.PulseResearch.exportCsv();
 rows=read(context.download);
 assert.equal(rows[0]['GPU (%)'],'2');assert.match(context.filename,/^Pulse-data-full-/);
 assert.equal(rows[0].GpuPowerSensorISO,new Date(t+700).toISOString());assert.equal(rows[1].GpuPowerSensorISO,'');
+assert.equal(rows[0].CpuPowerSensorISO,new Date(t+820).toISOString());
+assert.equal(rows[0].CpuPowerWindowMs,'835');assert.equal(rows[0].CpuPowerSource,'Intel RAPL · PawnIO');
+assert.equal(rows[1].CpuPowerSensorISO,'');assert.equal(rows[1].CpuPowerWindowMs,'');assert.equal(rows[1].CpuPowerSource,'');
+const energy=read(csvText(0,3,['cpuPower']));
+assert.equal(energy[0]['CPU 功耗 (W)'],'0');assert.equal(energy[0].CpuPowerWindowMs,'');
+assert.equal(energy[0].CpuPowerSource,'HWiNFO Gadget');assert.equal(energy[0].CpuPowerSensorISO,new Date(t-170).toISOString());
+assert(!Object.hasOwn(energy[0],'GpuPowerSensorISO'));
+console.log('PASS independent CPU sensor time, measured duration and provenance, including external zero and a missing sample');
 saveCsv(0,3,['cpu'],true);
 rows=read(context.download);
 assert.equal(rows.length,4);assert.match(context.filename,/^Pulse-data-selection-/);

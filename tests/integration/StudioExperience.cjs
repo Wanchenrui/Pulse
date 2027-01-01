@@ -496,20 +496,100 @@ module.exports=async function experience({p,ok,shot,clickTab,commands,dir}){
   await click('[data-backdrop-mode="dark"]');
   await check(()=>StudioView.backdrop()==='dark'&&!dirty&&$('.preview-stage').dataset.backdrop==='dark',
     'preview wallpaper does not alter the layout or native theme');
+  await check(()=>{
+    const expected=['cpu','gpu','cpuTemp','gpuTemp','cpuPower','gpuPower','memory','commit','available','vram',
+      'fps','low','p99','down','up','ping','proxyPing','battery','audio','clock'];
+    const legacy=ensureHorizon({profiles:[{}]}).profiles[0];
+    return legacy.pillLeft==='cpu'&&legacy.pillRight==='gpu'&&['#pillLeft','#pillRight'].every(sel=>{
+      const ids=Array.from($(sel).options,o=>o.value);
+      return ids.length===expected.length&&expected.every(id=>ids.includes(id));
+    });
+  },'old layouts keep CPU and GPU and both menus offer the same 20 compact readings');
+  await check(()=>{
+    const read=(id,s)=>{const d=pillReading(id,s);return d.value+d.unit};
+    return read('cpu',{cpu:2.5})==='2%'&&read('gpu',{gpu:3.5})==='4%'&&read('audio',{volume:101})==='100%'&&
+      read('available',{available:1023/1024})==='1023MiB'&&read('vram',{vramUsed:.0001})==='<1MiB'&&
+      pillReading('vram',{vramUsed:4,vramTotal:0}).pct===null&&read('down',{down:1024*1000})==='1000MiB/s'&&
+      read('up',{up:1024*1.25})==='1.3MiB/s'&&pillReading('down',{down:400}).pct===null&&
+      read('ping',{ping:.04})==='<0.1ms'&&read('battery',{battery:0})==='0%'&&read('audio',{volume:null})==='—'&&
+      read('gpuTemp',{gpuTemp:-2})==='-2°C'&&read('cpuPower',{cpuPower:-2})==='—'&&read('clock',{time:0})==='—'&&
+      read('clock',{time:model.sample.time})===clock(model.sample.time).slice(0,5)&&
+      ['fps','low','p99'].every(id=>read(id,{[id]:60,foregroundFrames:true,frameCount:15,invalidContext:true})==='—');
+  },'compact units, rounding, unknown capacities, clocks and expired frame streams match the native HUD');
+  await check(()=>{
+    const sample=model.sample,p={...config.profiles[page],pillLeft:'available',pillRight:'down'},t=hudColors(p);
+    const draw=state=>paintPill(hudCanvas(document.createElement('canvas'),196,26,1.25),t,state,p);
+    try{
+      model.sample={...sample,available:1023/1024,down:1024*1000,severity:1,brainAlert:0,warning:'温度提醒'};
+      const minor=draw('');
+      Object.assign(model.sample,{severity:3,warning:'内存告急',capsuleMemory:['可提交','450','MiB']});
+      const urgent=draw(''),offline=draw('采样中断');
+      return minor.includes('1023MiB')&&minor.includes('1000MiB/s')&&minor.includes('温度提醒')&&
+        urgent.includes('可提交 450 MiB')&&!urgent.includes('下载')&&offline.includes('采样中断')&&!offline.includes('450');
+    }finally{model.sample=sample}
+  },'long compact quantities fit and ordinary warnings keep both readings, below memory and offline overrides');
+  const wasPinned=await p.evaluate(()=>config.horizon.pinned);
+  if(!wasPinned)await click('#layout [data-path="horizon.pinned"]');
+  await check(()=>!$('#pillPinned').hidden&&$('#pillPinGuide').textContent.includes('收起悬浮条'),
+    'fixed expansion explains temporary folding in the tray');
+  await click('#pillTogglePin');
+  await check(()=>!config.horizon.pinned&&!$('#layout [data-path="horizon.pinned"]').checked&&
+    !$('#layout [data-path="dodge"]').disabled&&config.dodge===saved.dodge&&config.auto===saved.auto&&config.page===saved.page,
+    'unpinning from the compact editor preserves auto-collapse and layout selection');
+  if(wasPinned)await click('#pillTogglePin');
+  if(await p.locator('#pillReset').isEnabled())await click('#pillReset');
+  await p.selectOption('#pillLeft','gpu');
+  await check(()=>$('#pillRight').value==='cpu'&&config.profiles[page].pillRight==='cpu'&&config.profiles[page].pillLeft==='gpu',
+    'choosing the other column swaps the pair atomically');
+  await p.locator('#pillSwap').press('Enter');
+  await check(()=>$('#pillLeft').value==='cpu'&&$('#pillRight').value==='gpu'&&$('#pillReset').disabled&&
+    document.activeElement===$('#pillSwap'),'keyboard swap restores the default pair and retains focus');
+  await p.selectOption('#pillLeft','fps');await p.selectOption('#pillRight','low');
+  await click('#draft');
+  await check(()=>['收起左栏','收起右栏','前台帧率','1% Low'].every(text=>$('#edits').textContent.includes(text)),
+    'the draft review uses layout-specific column names and human-readable readings');
+  await key('Escape');
+  await click('[data-profile="1"]');
+  await check(()=>['pillLeft','pillRight'].every(k=>$('#'+k).value===saved.profiles[1][k])&&$('#compareLayout').disabled,
+    'another layout retains its own compact pair and comparison state');
+  await click('[data-profile="0"]');
+  await check(()=>$('#pillLeft').value==='fps'&&$('#pillRight').value==='low'&&!$('#compareLayout').disabled&&$('#slotUndo').disabled,
+    'a compact-only draft survives switching layouts without entering expanded history');
+  await resize(320,720);
+  await check(()=>['#pillLeft','#pillRight','#pillSwap','#pillReset','#capsule canvas'].every(sel=>{
+    const r=$(sel).getBoundingClientRect(),stage=$('.preview-stage').getBoundingClientRect();
+    return r.width>0&&r.left>=stage.left&&r.right<=stage.right;
+  })&&document.documentElement.scrollWidth<=320,'compact editing and full-size preview fit a 320 px viewport');
+  await resize(1440,960);
   await click('[data-starter="minimal"]');
-  await check(()=>dirty&&config.profiles[page].slots.length===4&&!$('#slotUndo').disabled,
-    'the minimal template is a four-reading draft with its own edit history');
+  await check(()=>dirty&&config.profiles[page].slots.length===4&&!$('#slotUndo').disabled&&
+    config.profiles[page].pillLeft==='fps'&&config.profiles[page].pillRight==='low',
+    'the minimal template changes four expanded readings without replacing the compact pair');
   await click('#compareLayout');
-  await check(()=>!$('#savedPreview').hidden&&!!$('#savedPreview canvas')&&$('#compareLayout').getAttribute('aria-expanded')==='true',
-    'an applied-versus-draft comparison renders on the same preview stage');
+  await p.waitForFunction(()=>!hudState()&&$('#savedBar').hasAttribute('aria-label')&&
+    $('#savedPill').getAttribute('aria-label')?.includes(pillName(saved.profiles[page].pillLeft)));
+  await check(()=>{
+    const original=saved.profiles[page];
+    const drawn=(sel,height)=>{
+      const canvas=$(sel),scale=Math.min(3,Math.max(1,devicePixelRatio));
+      return canvas.height===roundEven(height*scale)&&canvas.getContext('2d').getImageData(canvas.width/2,canvas.height/2,1,1).data[3]>0;
+    };
+    return !$('#savedPreview').hidden&&$('#compareLayout').getAttribute('aria-expanded')==='true'&&
+      drawn('#savedBar',48)&&drawn('#savedPill',26)&&drawn('#capsule canvas',26)&&
+      $('#savedPill').getAttribute('aria-label').includes(pillName(original.pillLeft))&&
+      $('#capsule canvas').getAttribute('aria-label').includes('前台帧率');
+  },'comparison paints both applied canvases independently and reports the current and applied compact pairs');
   await cleanShot('studio-layout');
   await p.locator('#preview [data-slot="0"]').press('Alt+ArrowRight');
   await check(()=>config.profiles[page].slots[1].id==='guard'&&selected===1,'preview keyboard sorting retains the selected slot');
   await click('#slotUndo');await click('#slotRedo');
   await check(()=>config.profiles[page].slots[1].id==='guard','redo restores a keyboard move');
   await click('#slotUndo');await click('#slotUndo');
+  await check(()=>dirty&&config.profiles[page].pillLeft==='fps'&&config.profiles[page].pillRight==='low',
+    'undoing expanded edits preserves both compact readings');
+  await click(await see('#pillRestore')?'#pillRestore':'#pillReset');
   ok(await p.evaluate(savedSlots=>!dirty&&JSON.stringify(config.profiles[page].slots)===savedSlots,oldSlots),
-    'two undos remove the move and the template without editing other pages');
+    'restoring the compact pair after two expanded undos clears the draft without editing other pages');
   await click('[data-backdrop-mode="system"]');
   await clickTab(3);await p.waitForSelector('#log summary');
   await check(async()=>{

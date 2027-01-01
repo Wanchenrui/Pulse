@@ -53,19 +53,21 @@ static unsafe partial class Shell
         }
     }
 
-    static void FillWhisper(BarFrame f, Sample s, bool offline)
+    static void FillWhisper(BarFrame f, Sample s, bool offline, Profile profile = null)
     {
         MemoryNotice memory = offline ? default : MemoryNotice.Read(s);
         f.CapsuleSub = offline ? "采样中断" : "";
         f.CapsuleUnit = memory.Unit ?? "";
-        f.CapsuleLabel = offline ? "" : memory.Active ? memory.Label : Percent(s.Cpu);
-        f.CapsuleValue = offline ? "" : memory.Active ? memory.Digits : Percent(s.Gpu);
+        f.CapsuleLabel = memory.Label ?? "";
+        f.CapsuleValue = memory.Active ? memory.Digits : "";
+        f.PillLeft = offline || memory.Active ? default : ReadPill(profile?.PillLeft ?? "cpu", s);
+        f.PillRight = offline || memory.Active ? default : ReadPill(profile?.PillRight ?? "gpu", s);
         f.Severity = offline ? 2 : Math.Max(s.Severity, s.BrainAlert);
     }
 
     internal static bool UnchangedWhisper(Sample old, Sample next) => UnchangedWhisper(old, next, out _);
 
-    static bool UnchangedWhisper(Sample old, Sample next, out bool immediate)
+    static bool UnchangedWhisper(Sample old, Sample next, out bool immediate, Profile profile = null)
     {
         immediate = old == null || next == null || old.Severity != next.Severity || old.BrainAlert != next.BrainAlert;
         if (immediate) return false;
@@ -83,9 +85,10 @@ static unsafe partial class Shell
         }
         else
         {
-            immediate = double.IsFinite(old.Cpu) != double.IsFinite(next.Cpu) ||
-                double.IsFinite(old.Gpu) != double.IsFinite(next.Gpu);
-            same = ValueBucket(old.Cpu) == ValueBucket(next.Cpu) && ValueBucket(old.Gpu) == ValueBucket(next.Gpu);
+            // Both channels can independently require an immediate redraw.
+            bool left = PillChanged(profile?.PillLeft ?? "cpu", old, next, ref immediate);
+            bool right = PillChanged(profile?.PillRight ?? "gpu", old, next, ref immediate);
+            same = !left && !right;
         }
         return same && next.Time > 0 && next.Time >= old.Time && next.Time - old.Time < 3000 &&
             next.Remote == old.Remote && next.Locked == old.Locked;

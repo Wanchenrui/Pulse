@@ -243,7 +243,13 @@ static unsafe partial class Shell
         if (d.Tab == HudBlade.Cpu)
         {
             d.Cpu = Percent(s.Cpu);
-            d.Power = Quantity(s.CpuPower, " W");
+            d.Power = Quantity(s.CpuPower, " W", "0.#");
+            d.PowerLabel = s.CpuPowerSource switch
+            {
+                CpuPowerPoint.Rapl => "封装功耗 · RAPL",
+                CpuPowerPoint.Gadget => "功耗 · HWiNFO",
+                _ => "封装功耗"
+            };
             d.Temperature = s.CpuTemp is >= 1 and <= 125 ? Quantity(s.CpuTemp, "°C", "0.#") : "—";
             d.TemperatureSource = string.IsNullOrWhiteSpace(s.CpuSource) ? "" :
                 d.Temperature == "—" ? s.CpuSource : "温度　" + s.CpuSource;

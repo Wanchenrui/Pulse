@@ -80,9 +80,40 @@ static unsafe partial class Shell
             SampleBar(overflow,"max",1800,load);
             foreach(string kind in ThemeManifest.Ids)
             {
-                var f=new BarFrame{Width=196,Height=26,HorizonMode=1,CapsuleLabel="100%",CapsuleValue="100%",Theme=kind};
+                var f=new BarFrame{Width=196,Height=26,HorizonMode=1,
+                    PillLeft=PillReading.Percent("CPU",100),PillRight=PillReading.Percent("GPU",100),Theme=kind};
                 Save("full-"+kind,f);
                 Save("empty-"+kind,new(){Width=196,Height=26,HorizonMode=1,Theme=kind});
+                void Pair(string name, string left, string right, Sample sample, int width = 196)
+                {
+                    var compact = new BarFrame { Width=width, Height=26, HorizonMode=1, Theme=kind };
+                    FillWhisper(compact, sample, false, new() { PillLeft=left, PillRight=right });
+                    Save("pair-"+name+"-"+kind,compact);
+                }
+                var extra = new Sample { CpuPower=71, CpuTemp=63, GpuPower=s.GpuPower, GpuTemp=s.GpuTemp,
+                    Total=32, Available=10.45, Commit=67.9, Memory=s.Memory, VramUsed=s.VramUsed, VramTotal=s.VramTotal };
+                Pair("power","cpuPower","gpuPower",extra);
+                Pair("temp","cpuTemp","gpuTemp",extra);
+                Pair("game","fps","low",s);
+                Pair("latency","p99","clock",s);
+                Pair("memory","memory","commit",extra);
+                Pair("space","available","vram",extra);
+                Pair("network","down","up",s);
+                Pair("links","ping","proxyPing",s);
+                Pair("audio","audio","battery",s);
+                Pair("reversed","gpu","cpu",s);
+                Pair("missing","fps","vram",new());
+                Pair("limited","clock","gpu",s,128);
+                Pair("narrow","p99","gpu",s,96);
+                Pair("max","p99","down",load);
+                var edge = new Sample { Available=1023d/1024, Total=32, VramUsed=99.9, VramTotal=128,
+                    Up=.002, Down=1023, Low=9999, ForegroundFrames=true, FrameCount=200, P99=.01 };
+                Pair("dense","available","vram",edge);
+                Pair("small","down","up",edge);
+                Pair("fine","low","p99",edge);
+                edge.Down=double.MaxValue;
+                edge.Available=double.MaxValue;
+                Pair("limit","available","down",edge);
                 void Danger(string label, Sample sample, int width = 196)
                 {
                     var pill = new BarFrame { Width = width, Height = 26, HorizonMode = 1, Theme = kind };

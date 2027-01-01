@@ -6,16 +6,22 @@ static unsafe partial class Shell
     {
         if (!App.Testing || !App.Offscreen) return 1;
         ThemeStore.RefreshManifests();
+        VerifyMemoryNotice();
+        VerifyPillSettings();
+        VerifyPillValues();
+        VerifyPillTransitions();
         using var process=Process.GetCurrentProcess();
         int pairs=0;
         double maxMean=0, maxLarge=0;
         foreach (bool cpu in new[]{true,false})
         {
             using WidgetPainter painter=cpu?new BitmapPainter(0):new Renderer(0);
+            VerifyPillPainter(painter);
             foreach (var scale in new[]{1f,1.25f,1.5f,2f})
             foreach (var key in ThemeManifest.Ids)
             {
-                var f=new BarFrame { Theme=key, Width=196, Height=26, HorizonMode=1, CapsuleLabel="17%", CapsuleValue="42%" };
+                var f=new BarFrame { Theme=key, Width=196, Height=26, HorizonMode=1,
+                    PillLeft=PillReading.Percent("CPU",17), PillRight=PillReading.Percent("GPU",42) };
                 SizeFrame(f,scale);
                 void Write(string id)
                 {
@@ -52,7 +58,8 @@ static unsafe partial class Shell
                     pairs++;
                 }
                 Write("pill");
-                f.CapsuleLabel="100%"; f.CapsuleValue="3%"; f.Severity=2; f.CapsuleHover=true;
+                f.PillLeft=PillReading.Percent("CPU",100); f.PillRight=PillReading.Percent("GPU",3);
+                f.Severity=2; f.CapsuleHover=true;
                 Write("hover");
                 var p=new Settings().Profiles[0];p.Theme=key;
                 Layout(f,p,App.Latest,App.Board,1800);
@@ -114,6 +121,7 @@ static unsafe partial class Shell
             process.Refresh();
             Console.WriteLine($"CPU={cpu} ws={process.WorkingSet64/1048576d:F2} private={process.PrivateMemorySize64/1048576d:F2} threads={process.Threads.Count}");
         }
+        using (var lite = new LiteRenderer(0)) VerifyPillPainter(lite);
         Console.WriteLine($"appearance pairs={pairs} worst mean={maxMean:F3}/255 worst fraction over 32={maxLarge:F6}");
         Check(pairs==144,"twelve views, four DPI settings and three themes match across both vector surfaces");
         ReadoutPictures();

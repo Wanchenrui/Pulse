@@ -680,7 +680,7 @@ static unsafe partial class Shell
             sampleReady = false;
             if (!dirty && shown && full && s != data) dirty = true;
             // Changes of alarm or resource take precedence over the ordinary redraw cadence.
-            if (!dirty && shown && !full && !UnchangedWhisper(data, s, out bool immediate) &&
+            if (!dirty && shown && !full && !UnchangedWhisper(data, s, out bool immediate, p) &&
                 (immediate || now - lastDrawAt >= 1800)) dirty = true;
             if (panelOpen && s != data && (!drawer.Held || HudTarget.Read(s) != renderedTarget ||
                 Math.Max(s.Severity, s.BrainAlert) != drawer.AlertLevel)) panelDirty = true;
@@ -745,7 +745,7 @@ static unsafe partial class Shell
         {
             frame.Width = Math.Min(HudGeometry.PillWidth, max); frame.Height = HudGeometry.PillHeight;
             frame.Theme = p.Theme; frame.Opacity = p.Opacity; frame.Refraction = p.Refraction;
-            FillWhisper(frame, s, stale);
+            FillWhisper(frame, s, stale, p);
             frame.CapsuleHover = overBar;
             frame.Count = 0;
         }

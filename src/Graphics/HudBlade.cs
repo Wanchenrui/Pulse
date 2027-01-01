@@ -20,6 +20,7 @@ internal sealed class HudBladeFrame
     internal string Metric = "", Value = "", Unit = "", ValueFormat = "0.##";
     internal string[] Details = [];
     internal readonly float[] History = new float[ScopeLayout.Points];
+    internal string PowerLabel = "封装功耗";
     internal string Cpu = "", Power = "", Temperature = "", TemperatureSource = "", Frequency = "", PCore = "", ECore = "";
     internal int CoreCount;
     internal readonly float[] CoreLoads = new float[64];
@@ -334,7 +335,7 @@ internal abstract partial class WidgetPainter
         for (int i = 0; i < 3; i++) Box(131 + i * 123, 68, 1 / scale, 36, secondary, .20f);
         Kpi(0, "总占用", f.Cpu, 22, 102);
         Kpi(1, "CPU 封装温度", f.Temperature, 145, 105);
-        Kpi(2, "封装功耗", f.Power, 268, 112);
+        Kpi(2, f.PowerLabel, f.Power, 268, 112);
         Kpi(3, "最高频率", f.Frequency, 390, 109);
         Box(21, 121, 478, 1 / scale, secondary, .32f);
         int n = Math.Clamp(f.CoreCount, 0, 64);

@@ -576,6 +576,14 @@ function saveChart(){
   downloadCanvas(result,'Pulse-'+groupTitle+'-'+stamp+'.png');
 }
 
+function cpuPowerNote(watts,origin,stamp,windowMs,frozen=false){
+  if(!finite(watts))return frozen?'':origin||'暂无封装功耗读数';
+  if(frozen&&!origin)return '';
+  const timing=stamp>0?clock(stamp)+'.'+String(stamp%1000).padStart(3,'0'):'';
+  const span=windowMs>0?windowMs+' ms 均值':'';
+  return [origin||'来源未标明',span,timing].filter(Boolean).join(' · ');
+}
+
 function renderDetails(){
   const s=model.sample,a=aetherOf(),hist=$('#hist');
   hist.hidden=true;
@@ -583,7 +591,9 @@ function renderDetails(){
     const index=selectedPoint();
     $('#detailTitle').textContent=(eventReplay()?'所选时段':!archive&&range==='slow'?'5 秒均值':'所选采样')+' · '+recorderTime(index);
     const power=series.gpuPowerStamp?.[index];
-    const note=domain===1&&power>0?'功耗采集于 '+clock(power)+'.'+String(power%1000).padStart(3,'0')+'。 ':'';
+    const cpu=domain===0?cpuPowerNote(series.cpuPower?.[index],series.cpuPowerSource?.[index],
+      series.cpuPowerStamp?.[index],series.cpuPowerWindowMs?.[index],true):'';
+    const note=cpu?'封装功耗　'+cpu+'。 ':domain===1&&power>0?'功耗采集于 '+clock(power)+'.'+String(power%1000).padStart(3,'0')+'。 ':'';
     const readings=metricIds[domain].filter(includeMetric).map(k=>{
       const v=sampleAt(index,k);
       const value=k==='mic'&&v===1?'静音':k==='mic'&&v===0?'未静音':
@@ -615,7 +625,8 @@ function renderDetails(){
         ['最高频率',m('cpuMHz','MHz',0)],['封装功耗',m('cpuPower')],['DPC 占用',m('dpc','%',2)],
         ['后台最高',(s.topCpu||'—')+' '+m('topCpuPct','%')],['计算进程',m('workers')],['合计负载',m('workerCores','核',2)],
         ['合计内存',m('workerMiB','MiB',0)],['P / E 频限',a.pCoreCapMHz||a.eCoreCapMHz?(a.pCoreCapMHz||'—')+' / '+(a.eCoreCapMHz||'—')+' MHz':'未限制']];
-      note=notes('温度　'+temp.source,s.cpuClockSource?'频率　'+s.cpuClockSource:'');
+      note=notes('温度　'+temp.source,'功耗　'+cpuPowerNote(s.cpuPower,s.cpuPowerSource,s.cpuPowerStamp,s.cpuPowerWindowMs),
+        s.cpuClockSource?'频率　'+s.cpuClockSource:'');
       break;
     }
     case 1:

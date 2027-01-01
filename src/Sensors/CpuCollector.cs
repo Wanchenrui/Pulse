@@ -308,7 +308,7 @@ internal sealed unsafe class HwInfoCollector
             Span<char> heatOrigin=stackalloc char[320];
             int heatLength=0, tempCount=0, flagCount=0, throttle=-1;
             bool same=true;
-            double free=double.NaN, highest=double.NaN;
+            double free=double.NaN, highest=double.NaN, packagePower=double.NaN;
             for(int i=0;i<count;i++)
             {
                 uint n=known[i].Number;
@@ -338,7 +338,7 @@ internal sealed unsafe class HwInfoCollector
                 switch(kind)
                 {
                     case Kind.CpuTemp when d is >=-10 and <=125: s.CpuTemp=d; break;
-                    case Kind.CpuPower when d is >=0 and <=1500: s.CpuPower=d;break;
+                    case Kind.CpuPower when d is >=0 and <=1500: packagePower=d;break;
                     case Kind.CpuFrequency when d is >0 and <=15000: if(!(highest>=d)) highest=d;break;
                     case Kind.GpuTemp when d is >=-10 and <=125: s.GpuTemp=d;break;
                     case Kind.GpuPower when d is >=0 and <=2000: s.GpuPower=d;break;
@@ -358,6 +358,12 @@ internal sealed unsafe class HwInfoCollector
             long export = stamp/10000-11644473600000L;
             if (coherent && Sample.ValidStamp(export, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), 3500))
             {
+                if (double.IsFinite(packagePower))
+                {
+                    s.CpuPower=packagePower;
+                    s.CpuPowerStamp=export;
+                    s.CpuPowerSource=CpuPowerPoint.Gadget;
+                }
                 if (double.IsFinite(s.GpuTemp)) {s.GpuSource="HWiNFO Gadget";s.GpuTempStamp=export;}
                 if (double.IsFinite(s.GpuPower)) s.GpuPowerStamp=export;
                 if (double.IsFinite(s.Gpu)) s.GpuLoadStamp=export;

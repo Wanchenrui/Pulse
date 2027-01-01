@@ -1510,6 +1510,9 @@ body:has(.save-actions.dirty) #toast{bottom:78px}
 #workshop>.columns{align-items:start}
 #workshop .designer{padding-block:15px}
 #workshop .preview-stage{
+  container:hud / inline-size;
+  --pill-columns:minmax(132px,.7fr) minmax(322px,380px) minmax(196px,1fr) 110px;
+  --pill-gap:clamp(12px,2cqi,24px);
   background-color:#dce8eb;
   background-image:radial-gradient(100% 240% at 15% -70%,#ffffffc9 0%,#f7feff68 55%,transparent 55.2%),
     radial-gradient(120% 340% at 103% 130%,#b1cad550 0%,#b1cad51c 48%,transparent 48.2%),linear-gradient(125deg,#edf2f4a8,#a9cad04f);
@@ -1525,7 +1528,58 @@ body:has(.save-actions.dirty) #toast{bottom:78px}
 #workshop .backdrop-toggle button{min-height:26px;font-size:12px}
 #workshop .backdrop-toggle button[aria-pressed=true]{background:var(--sheet);color:var(--ink);box-shadow:var(--shadow-sm)}
 #workshop .backdrop-toggle button[aria-pressed=false]:hover{color:inherit;background:var(--stage-hover)}
-#workshop #capsule{margin-block:4px 9px}
+#pillEditor{
+  display:grid;align-items:center;grid-template-areas:"title fields pill actions";
+  grid-template-columns:var(--pill-columns);
+  gap:10px var(--pill-gap);padding-block:10px 12px;margin-top:8px;
+  border-block:1px solid var(--stage-line)
+}
+#pillEditor .pill-intro{grid-area:title;display:flex;flex-direction:column;gap:1px}
+#pillHint{font-size:12px}
+#pillEditor .pill-fields{
+  grid-area:fields;display:grid;grid-template-columns:minmax(0,1fr) 32px minmax(0,1fr);
+  gap:8px;align-items:end
+}
+#pillEditor label{display:flex;align-items:center;gap:6px;min-width:0;white-space:nowrap;font-size:12.5px}
+#pillEditor select{
+  width:100%;padding:4px 5px;min-height:32px;font-size:13px;border-color:var(--stage-line);
+  background:var(--stage-hover);color:inherit;color-scheme:light
+}
+.preview-stage[data-backdrop=dark] #pillEditor select{color-scheme:dark}
+#pillEditor optgroup,#pillEditor option{background:var(--sheet);color:var(--ink)}
+#pillEditor button{
+  min-height:32px;font-size:12.5px;padding:4px 9px;gap:4px;
+  background:var(--stage-button);border-color:var(--stage-line);color:inherit
+}
+#pillEditor :is(select,button):not(:disabled):hover{border-color:currentColor;background:var(--stage-hover)}
+#pillEditor :focus-visible{outline-color:currentColor}
+#pillEditor button:is(#pillSwap,#pillRestore){width:32px;padding:4px}
+#pillEditor .pill-actions{grid-area:actions;display:flex;align-items:center;justify-content:flex-end;gap:5px}
+#pillPinned{grid-column:1/-1;display:flex;align-items:center;gap:7px;font-size:12.5px}
+#pillPinGuide{flex:1;text-wrap:pretty}
+#pillEditor #pillTogglePin{flex:none;min-height:29px}
+#workshop #capsule{grid-area:pill;margin-block:0}
+@container hud (max-width:839px){
+  #pillEditor{grid-template-areas:"title actions" "fields pill";grid-template-columns:minmax(0,1fr) 196px;gap:7px 16px}
+  #pillEditor .pill-intro{flex-direction:row;align-items:center;gap:12px}
+  #pillEditor .pill-fields{max-width:450px}
+}
+@container hud (max-width:550px){
+  #pillEditor{grid-template-areas:"title actions" "fields fields" "pill pill";grid-template-columns:minmax(0,1fr) auto;gap:9px}
+  #pillEditor .pill-fields{max-width:none}
+}
+@container hud (max-width:385px){
+  #pillEditor{padding-block:8px 11px;margin-top:5px}
+  #pillEditor .pill-intro{flex-direction:column;align-items:flex-start;gap:0}
+  #pillPinned>i{display:none}
+  #pillPinned{font-size:12px}
+}
+@container hud (max-width:325px){
+  #pillEditor .pill-fields{gap:5px}
+  #pillEditor label{display:grid;grid-template-columns:minmax(0,1fr);gap:3px}
+  #pillEditor select{font-size:12.5px;padding-inline:3px}
+  #pillEditor #pillReset{padding-inline:6px}
+}
 #workshop #preview{overscroll-behavior-inline:contain;scrollbar-color:var(--stage-line) transparent}
 #workshop .preview-stage canvas{filter:drop-shadow(0 3px 4px #0717221a)}
 #workshop #hint{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px 12px;padding-top:5px}
@@ -1535,9 +1589,20 @@ body:has(.save-actions.dirty) #toast{bottom:78px}
 #hint button:not(:disabled):hover,#hint button[aria-expanded=true]{background:var(--stage-hover);border-color:currentColor}
 #hint button[data-step-slot]{padding:4px;width:30px;flex:none}
 #hint .preview-guide{margin-right:auto}
-#savedPreview{border-top:1px solid var(--stage-line);margin-top:12px;padding-top:10px}
-#savedPreview>div{overflow-x:auto;padding:8px 0;overscroll-behavior-inline:contain;scrollbar-width:thin}
+#savedPreview{
+  display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:5px 12px;
+  border-top:1px solid var(--stage-line);margin-top:12px;padding-top:10px;overflow-wrap:anywhere
+}
+#savedPreview>div{grid-column:1/-1;overflow-x:auto;padding:8px 0;overscroll-behavior-inline:contain;scrollbar-width:thin}
 #savedPreview canvas{display:block;margin-inline:auto}
+@container hud (min-width:840px){
+  #savedPreview{grid-template-columns:var(--pill-columns);column-gap:var(--pill-gap)}
+  #savedPreview>span{grid-column:1/3}
+  #savedPill{grid-column:3}
+}
+@container hud (max-width:550px){
+  #savedPreview{grid-template-columns:minmax(0,1fr);gap:8px;font-size:12px;text-wrap:pretty}
+}
 #workshop .slot-tools{display:flex;gap:4px}
 .slot-tools #slotUndo,.slot-tools #slotRedo{min-height:32px;padding:5px 7px}
 #slotRedo svg{transform:scaleX(-1)}

@@ -9,7 +9,7 @@ internal abstract partial class WidgetPainter : IDisposable
     protected static Vector4 Rgba(uint c, float a = 1) =>
         new(((c >> 16) & 255) / 255f, ((c >> 8) & 255) / 255f, (c & 255) / 255f, a);
 
-    protected enum Face : int { Heading, Caption, Value, Compact, Unit, Detail, Body, Title, Big, Pill, Narrow, Count }
+    protected enum Face : int { Heading, Caption, Value, Compact, Unit, Detail, Body, Title, Big, Pill, Narrow, PillSmall, PillTiny, PillUnit, Count }
     protected ThemeManifest theme = new(0);
     protected int firstRun;
     protected float opacity = 1;
@@ -31,8 +31,8 @@ internal abstract partial class WidgetPainter : IDisposable
     {
         family = face switch
         {
-            Face.Value or Face.Compact or Face.Pill or Face.Big => theme.Number,
-            Face.Unit or Face.Caption => theme.Unit,
+            Face.Value or Face.Compact or Face.Pill or Face.PillSmall or Face.PillTiny or Face.Big => theme.Number,
+            Face.Unit or Face.Caption or Face.PillUnit => theme.Unit,
             _ => theme.Heading
         };
         size = face switch
@@ -40,7 +40,8 @@ internal abstract partial class WidgetPainter : IDisposable
             Face.Heading => 11.5f, Face.Caption => 12f,
             Face.Value => 18f, Face.Compact => 14.5f,
             Face.Unit => 11.5f, Face.Detail => 11.5f, Face.Body => 13f,
-            Face.Title => 14f, Face.Big => 23f, Face.Pill => 15f, Face.Narrow => 10.5f,
+            Face.Title => 14f, Face.Big => 23f, Face.Pill => 15f, Face.PillSmall => 12f,
+            Face.Narrow or Face.PillTiny => 10.5f, Face.PillUnit => 10f,
             _ => 12f
         };
         weight = face switch
@@ -92,6 +93,7 @@ internal abstract partial class WidgetPainter : IDisposable
     private bool drawing, validFrame;
     private bool lastHover, lastBottom;
     private string lastCapLabel = "", lastCapValue = "", lastCapSub = "", lastCapUnit = "";
+    private PillReading lastPillLeft, lastPillRight;
 
     private struct CellState
     {
@@ -172,6 +174,7 @@ internal abstract partial class WidgetPainter : IDisposable
         {
             bool paint = fresh || mode == 3 || lastSeverity != f.Severity || lastCapLabel != f.CapsuleLabel ||
                 lastCapValue != f.CapsuleValue || lastCapSub != f.CapsuleSub || lastCapUnit != f.CapsuleUnit ||
+                lastPillLeft != f.PillLeft || lastPillRight != f.PillRight ||
                 lastHover != f.CapsuleHover ||
                 lastBottom != f.BottomAnchored;
             if (paint)
@@ -187,6 +190,7 @@ internal abstract partial class WidgetPainter : IDisposable
                 finally { End(); }
                 lastCapLabel = f.CapsuleLabel; lastCapValue = f.CapsuleValue;
                 lastCapSub = f.CapsuleSub; lastCapUnit = f.CapsuleUnit;
+                lastPillLeft = f.PillLeft; lastPillRight = f.PillRight;
                 lastHover = f.CapsuleHover; lastSeverity = f.Severity;
                 lastBottom = f.BottomAnchored;
             }

@@ -199,7 +199,7 @@ static unsafe partial class App
     static int lastSeverity=-1;
     static string lastWarning="",previousFile="";
     static readonly StringBuilder csv=new(2048);
-    static readonly string columns="Time,Scene,Alert,Source,"+string.Join(',',Catalog.All.Select(m=>m.Id))+",gameForeground,cpuStamp,gpuPowerStamp,gpuLoadStamp,gpuTempStamp,gpuDriverStamp,packingCount,antiHijackCount,shieldedCount,pendingCount,governorActive,governorRatePct,batchRisk,verifiedBlocks,videoActive,videoInFocus,overlayProtected,decodeProcesses,audioSessions,activityReady,learnedWindows,feedbackCount,baselineWindows,yieldWindows,efficiencyWindows,competitionState,competitionMs,competitionRequiredMs,limitGiB,forecastSpan,signalMask,headroomMiB";
+    static readonly string columns="Time,Scene,Alert,Source,"+string.Join(',',Catalog.All.Select(m=>m.Id))+",gameForeground,cpuStamp,gpuPowerStamp,gpuLoadStamp,gpuTempStamp,gpuDriverStamp,packingCount,antiHijackCount,shieldedCount,pendingCount,governorActive,governorRatePct,batchRisk,verifiedBlocks,videoActive,videoInFocus,overlayProtected,decodeProcesses,audioSessions,activityReady,learnedWindows,feedbackCount,baselineWindows,yieldWindows,efficiencyWindows,competitionState,competitionMs,competitionRequiredMs,limitGiB,forecastSpan,signalMask,headroomMiB,cpuPowerStamp,cpuPowerWindowMs,cpuPowerSource";
 
     internal static void AppendSampleMetrics(StringBuilder b,Sample s,Span<char> cell){
         bool current=s.HasCurrentFrames;
@@ -213,7 +213,7 @@ static unsafe partial class App
             // Quantile ordering, small stutter/DPC values and the 95% commit
             // boundary matter when reading the same log back in Studio.
             string format=metric.Id=="commit"?"R":metric.Frame||metric.MediaFrame||
-                metric.Id is "dpc" or "available"?"G9":"0.##";
+                metric.Id is "dpc" or "available" or "cpuPower"?"G9":"0.##";
             if(v.TryFormat(cell,out int n,format,System.Globalization.CultureInfo.InvariantCulture))b.Append(cell[..n]);
             else b.Append(v.ToString(format,System.Globalization.CultureInfo.InvariantCulture));
         }
@@ -291,6 +291,13 @@ static unsafe partial class App
                 CPU={s.CpuTemp}
                 CPUStamp={s.CpuStamp}
                 CPUSource={s.CpuSource}
+                CPUPower={s.CpuPower:R}
+                CPUPowerStamp={s.CpuPowerStamp}
+                CPUPowerSource={s.CpuPowerSource}
+                CPUPowerWindowMs={s.CpuPowerWindowMs}
+                CPUEnergyDelta={s.CpuEnergyDelta}
+                CPUEnergyExponent={s.CpuEnergyExponent}
+                CPUPowerElapsedQpc={s.CpuPowerElapsed}
                 CPUThermalStatus={(s.CpuStamp > 0 ? s.Throttled.ToString() : "Unknown")}
                 GPU={s.GpuTemp}
                 GpuPowerAgeMs={s.GpuPowerAgeMs}
@@ -370,6 +377,8 @@ static unsafe partial class App
             b.Append(',').Append(s.ForecastSpan).Append(',').Append(TelemetryBlackboard.Signal(s)).Append(',');
             double room=1024*TelemetryBlackboard.CommitRoom(s);
             if(double.IsFinite(room)&&room.TryFormat(cell,out int count,"0.########",System.Globalization.CultureInfo.InvariantCulture))b.Append(cell[..count]);
+            var power=s.PowerPoint(s.Time);
+            b.Append(',').Append(power.Stamp).Append(',').Append(power.WindowMs).Append(',').Append(power.Source);
             File.AppendAllText(target,b.AppendLine().ToString(),Encoding.UTF8);
             if(lastSeverity!=s.Severity||lastWarning!=s.Warning)Append("alerts.log",$"{DateTime.Now:s} L{s.Severity} {s.Warning} {s.Detail}\n",1048576);
             lastSeverity=s.Severity;lastWarning=s.Warning;

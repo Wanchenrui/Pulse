@@ -84,10 +84,11 @@ const PulsePairs=(()=>{
     text('Clock',time);text('Index',count);
     text('X',readX);text('Y',readY);
     const stamp=key=>{
-      const at=series.gpuPowerStamp?.[p.index];
+      const at=key==='cpuPower'?series.cpuPowerStamp?.[p.index]:series.gpuPowerStamp?.[p.index];
       const recorded=eventReplay()?rowClock(key,p.index):'';
       const record=eventReplay()?recorded?'记录 '+recorded:'取样时间未记录':'';
-      const sensor=key==='gpuPower'&&finite(at)&&at>0?'传感器 '+exactTime(at):'';
+      const span=key==='cpuPower'?series.cpuPowerWindowMs?.[p.index]:0;
+      const sensor=(key==='gpuPower'||key==='cpuPower')&&finite(at)&&at>0?'传感器 '+exactTime(at)+(span>0?' · '+span+' ms 均值':''):'';
       return [record,sensor].filter(Boolean).join('　');
     };
     text('XTime',stamp(x));text('YTime',stamp(y));

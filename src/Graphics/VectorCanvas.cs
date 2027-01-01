@@ -77,7 +77,7 @@ internal abstract unsafe class VectorPainter : WidgetPainter
                 (dwrite, chars, count, fmt, 4096f, 64f, &layout), "CreateTextLayout");
         }
         r.Layout = layout;
-        if (face is Face.Value or Face.Compact or Face.Pill or Face.Big)
+        if (face is Face.Value or Face.Compact or Face.Pill or Face.PillSmall or Face.PillTiny or Face.Big)
         {
             if (tabular == 0)
             {

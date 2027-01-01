@@ -49,6 +49,17 @@ sealed class Slot
 sealed class Profile
 {
     public string Name="",Theme="obsidian-glass";
+    // Missing in layouts saved before 4.4.3. Keep the original pair on load.
+    public string PillLeft="cpu",PillRight="gpu";
+    internal static string PillLabel(string id)=>id switch
+    {
+        "cpu" or "cpuTemp" or "cpuPower"=>"CPU",
+        "gpu" or "gpuTemp" or "gpuPower"=>"GPU",
+        "memory"=>"内存", "commit"=>"提交", "available"=>"可用", "vram"=>"显存",
+        "fps"=>"FPS", "low"=>"1%L", "p99"=>"P99", "down"=>"↓", "up"=>"↑",
+        "ping"=>"A", "proxyPing"=>"B", "battery"=>"电量", "audio"=>"音量", "clock"=>"时钟",
+        _=>null
+    };
     public string[] Scenes=[];
     public Slot[] Slots=[];
     public float Opacity=-1,Cut=-1,Refraction=-1;
@@ -87,6 +98,8 @@ sealed class Settings
             if(p==null||p.Name is not {Length:>0 and <=16}||p.Scenes==null||p.Scenes.Length>6||p.Scenes.Any(x=>x is not ("Daily" or "Media" or "Compute" or "Idle" or "Competitive" or "HeavyGame"))||
                 p.Theme is not ("obsidian-glass" or "porcelain-light" or "tactical-oled" or "industrial" or "ink" or "glass" or "nano" or "crt")||
                 p.Slots is not {Length:>=1 and <=18}||!float.IsFinite(p.Opacity)||!float.IsFinite(p.Cut)||!float.IsFinite(p.Refraction)||p.Opacity is <-1 or >1||p.Cut is <-1 or >40||p.Refraction is <-1 or >2)return "布局或主题参数无效";
+            if(p.PillLeft==p.PillRight || Profile.PillLabel(p.PillLeft)==null || Profile.PillLabel(p.PillRight)==null)
+                return "简洁双栏请选择两项不同的可用指标";
             foreach(var w in p.Slots)if(w==null||w.Id==null||!Catalog.Map.ContainsKey(w.Id)||w.Width is <80 or >320||w.Seconds is <5 or >300||
                 w.Style is not ("number" or "label" or "spark" or "stack" or "gauge" or "badge"))return "请检查组件、宽度和时间窗口";
         }
@@ -161,6 +174,7 @@ sealed class TelemetryBlackboard
     readonly double[] sums=new double[Catalog.All.Length];readonly int[] counts=new int[Catalog.All.Length];
     public int Index,Index5,Count,Count5;
     internal readonly long[] powerStamps = new long[300];
+    internal readonly CpuPowerPoint[] cpuPowerPoints = new CpuPowerPoint[300];
     int oldPid,oldMediaPid; ulong oldMediaChain; bool oldFrames;
     ulong oldFrameEpoch, oldChain;
     public TelemetryBlackboard(){for(int i=0;i<Fast.Length;i++){Fast[i]=new();Slow[i]=new();}}
@@ -211,6 +225,7 @@ sealed class TelemetryBlackboard
         if(double.IsFinite(room)){roomSum+=room;roomCount++;}
         intervalFlags=signal|(intervalFlags & ~(7|(7<<18)));
         powerStamps[Index]=s.GpuPowerStamp;
+        cpuPowerPoints[Index]=s.PowerPoint(s.Time);
         Cursor+=2;
         Times[Index]=s.Time;Index=(Index+1)%300;Count=Math.Min(300,Count+1);
         for(int i=0;i<Fast.Length;i++){
@@ -229,6 +244,15 @@ sealed class TelemetryBlackboard
         var time=five?Times5:Times;int idx=five?Index5:Index,n=five?Count5:Count;
         w.WriteStartObject();w.WriteStartArray("time");for(int j=n;j>0;j--)w.WriteNumberValue(time[(300+idx-j)%300]);w.WriteEndArray();
         if(!five){
+            w.WriteStartArray("cpuPowerStamp");
+            for(int j=n;j>0;j--)w.WriteNumberValue(cpuPowerPoints[(300+idx-j)%300].Stamp);
+            w.WriteEndArray();
+            w.WriteStartArray("cpuPowerWindowMs");
+            for(int j=n;j>0;j--)w.WriteNumberValue(cpuPowerPoints[(300+idx-j)%300].WindowMs);
+            w.WriteEndArray();
+            w.WriteStartArray("cpuPowerSource");
+            for(int j=n;j>0;j--)w.WriteStringValue(cpuPowerPoints[(300+idx-j)%300].Source);
+            w.WriteEndArray();
             w.WriteStartArray("gpuPowerStamp");
             for(int j=n;j>0;j--)w.WriteNumberValue(powerStamps[(300+idx-j)%300]);
             w.WriteEndArray();

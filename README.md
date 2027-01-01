@@ -1,4 +1,4 @@
-# Pulse 4.4.2
+# Pulse 4.4.3
 
 Windows 11 x64　[下载正式版](https://github.com/Wanchenrui/Pulse/releases/latest)　[悬浮条](docs/hud.md)　[读图和试算](docs/measurement.md)　[调度与学习](docs/scheduling.md)　[开发与验收](docs/development.md)
 
@@ -23,18 +23,23 @@ Windows 11 x64　[下载正式版](https://github.com/Wanchenrui/Pulse/releases/
 | 让曲线跟随正在做的事 | 点「自动」。游戏侧重流畅度，影音侧重播放，计算侧重处理器。切换场景稳定 5 秒后才跟随。在图上查看、定格或操作弹窗时暂缓，手动选组后停止。 |
 | 紧张时快速找读数 | 点 CPU、显卡或内存卡片。按 Ctrl+K 可搜索「内存」或「P99」。输入法确认候选字时不会执行命令。 |
 | 看某一段为何异常 | 打开「研究」，用「自选曲线」排好 2 至 6 项。Shift 拖出 A、B，点「设为基线」后再框另一段。选中相关性方格，点「查看散点」检查单个样本。 |
-| 改小条或调度策略 | 悬浮条可比较已应用与草稿，调度预设可逐项对照。确认后再点「应用修改」。 |
+| 改收起时的两项读数 | 按 Ctrl+K 搜索「简洁双栏」，选好当前布局的左栏和右栏，再点「应用修改」。打开「固定展开」时可用 Ctrl+Alt+F9 临时收起。 |
+| 改展开条或调度策略 | 悬浮条可比较已应用与草稿，调度预设可逐项对照。确认后再点「应用修改」。 |
 | 分享简短诊断 | 「记录 → 查明细」可按时间、场景、类别和多关键词筛选。复制摘要默认省略程序名和原文，分享前仍应检查内容。 |
 
 控制台明暗可跟随系统。研究视图、自动切换、自选曲线顺序与预览背景等偏好只保存在本机。选择记住曲线后，关闭并重开控制台仍能恢复。偏好独立于调度和布局草稿。
 
-[夜间监看](docs/images/night.png)　[窄屏查看](docs/images/mobile.png)　[命令搜索](docs/images/command.png)　[悬浮条对照](docs/images/design.png)　[预设比较](docs/images/policy.png)　[记录筛选](docs/images/records.png)
+[夜间监看](docs/images/night.png)　[窄屏查看](docs/images/mobile.png)　[命令搜索](docs/images/command.png)　[双栏定制](docs/images/design.png)　[小条示例](docs/images/compact.png)　[预设比较](docs/images/policy.png)　[记录筛选](docs/images/records.png)
 
-## 查 CPU 温度
+## 查 CPU 功耗和温度
+
+点击「监看」页的处理器卡片，查看负载、温度和可用的封装功耗曲线。按 **Ctrl+K** 搜索「温度与功耗」，可以同时看 CPU 和 GPU。下方「处理器与计算」会注明功耗来源、测量时长和时间。
+
+**Intel RAPL · PawnIO** 表示直接读取 CPU 的累计封装能耗，用相邻两次读数的差值除以实际间隔，得到这段时间的平均功耗（W）。范围只含 CPU 封装，整机用电量需要单独测量。刚启动或从长时间中断恢复时，需要等下一次有效采样。缺测显示横线。
 
 在「监看」右侧的「本机调度」查看 CPU 封装温度和来源，选「温度」看曲线。悬浮条的处理器抽屉也会标明来源。出现 Intel DTS · PawnIO 说明 Pulse 正在直接读取 CPU，不需要开启 HWiNFO 或其他监控应用。
 
-直读适用于支持封装热传感器的单路 Intel Raptor Lake-S 处理器（型号 0xB7 / 0xBF）和已验证的 PawnIO 2.2.0 x64 驱动接口。Pulse 不安装驱动，也不启动外部监控程序。普通权限可能无法读取，此时使用已有的 HWiNFO 导出或显示缺测原因。ACPI 热区不作为 CPU 温度。传感器断开或超时会撤下过期读数。
+直读适用于支持封装热传感器的单路 Intel Raptor Lake-S 处理器（型号 0xB7 / 0xBF）和已验证的 PawnIO 2.2.0 x64 驱动接口。Pulse 不安装驱动，也不启动外部监控程序。普通权限可能无法读取。两路直读分别判断可用性，必要时使用已经存在的 HWiNFO 数据，功耗只接受新鲜的封装功率导出。ACPI 热区不作为 CPU 温度。传感器断开或超时会撤下过期读数。
 
 「调度 → 何时介入 → 自动温控」只控制 Pulse 的自动降温，不影响温度显示和预警。只有已核验的温度和当前热状态才可参与自动控温。更改设置后点「应用修改」。
 

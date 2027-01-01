@@ -305,7 +305,8 @@ internal static class RenderProbe
             {
                 Width=HudGeometry.Px(pill ? HudGeometry.PillWidth : HudGeometry.PanelWidth,scale),
                 Height=HudGeometry.Px(pill ? HudGeometry.PillHeight : HudGeometry.PanelHeight,scale),
-                DpiScale=scale,Theme=key,HorizonMode=pill?1:3,CapsuleLabel="18%",CapsuleValue="42%",Drawer=drawer
+                DpiScale=scale,Theme=key,HorizonMode=pill?1:3,
+                PillLeft=PillReading.Percent("CPU",18),PillRight=PillReading.Percent("GPU",42),Drawer=drawer
             };
             foreach(WidgetPainter painter in new WidgetPainter[]{lite,gpu})
             {

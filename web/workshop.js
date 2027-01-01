@@ -83,7 +83,9 @@ const hudFaces={
   heading:'500 11.5px '+hudHan,narrow:'500 10.5px '+hudHan,detail:'400 11.5px '+hudHan,
   body:'400 13px '+hudHan,title:'600 14px '+hudHan,header:'600 19px '+hudHan,
   caption:'500 12px "Segoe UI",'+hudHan,unit:'400 11.5px "Segoe UI",'+hudHan,
-  value:'500 18px '+hudFigures,compact:'500 14.5px '+hudFigures,pill:'500 15px '+hudFigures,big:'500 23px '+hudFigures
+  value:'500 18px '+hudFigures,compact:'500 14.5px '+hudFigures,pill:'500 15px '+hudFigures,
+  pillSmall:'500 12px '+hudFigures,pillTiny:'500 10.5px '+hudFigures,
+  pillUnit:'500 10px "Segoe UI",'+hudHan,big:'500 23px '+hudFigures
 };
 function hudMeasure(c,face,text){
   c.font=hudFaces[face];
@@ -157,32 +159,104 @@ function paintMemoryNotice(c,t,parts,w,y,signal){
   }
   put(c,'narrow','内存告急',left,y,room,signal);
 }
-function paintPill(c,t,state=hudState()){
+// Only the short labels supported by Profile.PillLabel fit a 65 DIP column.
+// Keep the choices available when a device is temporarily disconnected.
+const pillGroups=[
+  ['处理器与显卡',[
+    ['cpu','CPU 负载','CPU'],['gpu','GPU 负载','GPU'],['cpuTemp','CPU 温度','CPU'],
+    ['gpuTemp','GPU 温度','GPU'],['cpuPower','CPU 功耗','CPU'],['gpuPower','GPU 功耗','GPU']
+  ]],
+  ['内存与显存',[
+    ['memory','物理内存','内存'],['commit','内存提交','提交'],['available','可用内存','可用'],['vram','显存占用','显存']
+  ]],
+  ['前台帧表现',[['fps','前台帧率','FPS'],['low','1% Low','1%L'],['p99','前台 P99','P99']]],
+  ['网络',[
+    ['down','下载速度','↓'],['up','上传速度','↑'],['ping','线路 A 延迟','A'],['proxyPing','线路 B 延迟','B']
+  ]],
+  ['设备与时间',[['battery','无线电量','电量'],['audio','输出音量','音量'],['clock','本机时间','时钟']]]
+];
+const pillMetrics=Object.fromEntries(pillGroups.flatMap(([,rows])=>rows.map(([id,name,short])=>[id,{name,short}])));
+function pillName(id){return pillMetrics[id]?.name||id}
+// Mirror Shell.ReadPill. The dial follows the rounded value that is actually
+// drawn. It disappears for rates, clocks, missing samples and unknown totals.
+function pillReading(id,s=model.sample){
+  const name=pillMetrics[id]?.short||'—';
+  const missing={name,value:'—',unit:'',pct:null};
+  if(id==='clock')return finite(s.time)&&s.time>0&&s.time<=253402300799999?
+    {...missing,value:clock(s.time).slice(0,5)}:missing;
+  if(model.frameFields.includes(id)&&!hasHudFrames(s))return missing;
+  let v=s[hudAlias[id]||id],u=id==='fps'?'':labels[id]?.split('|')[1]||'',max=model.maximum[id];
+  if(!finite(v)||v<0&&u!=='°C'||v< -273.15)return missing;
+  if(u==='%'){
+    const pct=roundEven(Math.min(100,v));
+    return {name,value:String(pct),unit:u,pct};
+  }
+  if(id==='available'||id==='vram'){
+    max=id==='available'?s.total:s.vramTotal;
+    if(v<1){v*=1024;max*=1024;u='MiB'}
+    else if(v>=1024){v/=1024;max/=1024;u='TiB'}
+  }else if(id==='down'||id==='up'){
+    max=0;
+    for(const next of ['MiB/s','GiB/s','TiB/s']){
+      if(v<1024)break;
+      v/=1024;u=next;
+    }
+  }
+  const decimal=v<100&&['GiB','TiB','MiB/s','GiB/s','TiB/s','ms'].includes(u);
+  const dial=finite(max)&&max>0;
+  if(v>9999)return {name,value:'>9999',unit:u,pct:dial?100:null};
+  if(v>0&&v<(decimal ? .1 : 1))return {name,value:decimal?'<0.1':'<1',unit:u,pct:dial?0:null};
+  const tenths=decimal?Math.floor(v*10+.5):Math.floor(v+.5)*10;
+  const pct=dial?roundEven(Math.max(0,Math.min(100,tenths*10/max))):null;
+  return {name,value:String(tenths/10),unit:u,pct};
+}
+function paintPillReading(c,d,x,y,room,color,t,k){
+  const {name,value,unit,pct}=d;
+  const mid=finite(pct)?y-1.5:y;
+  // Fit the entire quantity including its unit. A clipped digit could make
+  // an over-limit reading look entirely normal.
+  if(value!=='—')for(const [title,face,suffix,gap] of [
+    ['caption','pill','unit',2],['narrow','pillSmall','unit',2],['narrow','pillTiny','pillUnit',1.25]
+  ]){
+    const a=hudMeasure(c,title,name),u=hudMeasure(c,suffix,unit);
+    const left=unit==='%'&&face==='pill'?Math.max(26,a):a+gap,avail=room-left-u-(u?gap:0);
+    if(hudMeasure(c,face,value)>avail)continue;
+    put(c,title,name,x,mid,a,color);
+    put(c,face,value,x+left,mid-.3,avail,t.primary,true);
+    if(u)put(c,suffix,unit,x+room-u,mid+.5,u,t.secondary);
+    dial(c,x,y+8,room-1,pct,color,t,k);
+    return true;
+  }
+  put(c,hudMeasure(c,'caption',name)<=26?'caption':'unit',name,x,y-1.5,26,t.secondary);
+  put(c,'pill','—',x+24,y-1.5,room-24,t.secondary,true);
+  return false;
+}
+function paintPill(c,t,state=hudState(),profile=config.profiles[page],dock=config.dock){
   const k=c.getTransform().a,w=roundEven(196*k)/k,y=roundEven(26*k)/k/2,s=model.sample;
   surface(c,w,2*y,{...t,cut:7},k);
   const level=state?2:Math.max(s.severity||0,s.brainAlert||0),signal=alertTone(t,level,t.accent);
   const memory=hudMemoryNotice(s,state);
+  let description=state||memory?.join(' ').replace('<1','不足 1');
   registerMark(c,7,y,.68,signal);
   if(state)put(c,'body',state,36,y,w-65,signal);
   else if(memory)paintMemoryNotice(c,t,memory,w,y,signal);
   else{
     const room=(w-66)/2;
-    for(const [name,x,v,color] of [['CPU',33,s.cpu,t.accent],['GPU',43+room,s.gpu,t.rail]]){
-      put(c,hudMeasure(c,'caption',name)<=26?'caption':'unit',name,x,y-1.5,26,finite(v)?color:t.secondary);
-      if(!finite(v)){put(c,'pill','—',x+24,y-1.5,room-24,t.secondary,true);continue}
-      const pct=roundEven(Math.max(0,Math.min(100,v))),text=String(pct);
-      const u=hudMeasure(c,'unit','%'),avail=room-28-u;
-      put(c,hudMeasure(c,'pill',text)<=avail?'pill':'narrow',text,x+26,y-1.8,avail,t.primary,true);
-      put(c,'unit','%',x+room-u,y-1,u,t.secondary);
-      dial(c,x,y+8,room-1,pct,color,t,k);
-    }
+    description=[profile.pillLeft,profile.pillRight].map((id,i)=>{
+      const d=pillReading(id,s);
+      const shown=paintPillReading(c,d,i?43+room:33,y,room,i?t.rail:t.accent,t,k);
+      return pillName(id)+' '+(shown?d.value.replace('<','不足 ').replace('>','超过 ')+d.unit:'—');
+    }).join('，');
+    if(level)description+='，预警，'+guardReading(s);
   }
   if(level){
-    hudBox(c,w-14,y-6,2,8,signal);hudDot(c,w-13,y+5,1.4,signal);return;
+    hudBox(c,w-14,y-6,2,8,signal);hudDot(c,w-13,y+5,1.4,signal);
+  }else{
+    const sign=['bottom','taskbar'].includes(dock)?-1:1;
+    c.strokeStyle=t.secondary;c.lineWidth=1.5;
+    c.beginPath();c.moveTo(w-17,y-1.5*sign);c.lineTo(w-13,y+2*sign);c.lineTo(w-9,y-1.5*sign);c.stroke();
   }
-  const sign=['bottom','taskbar'].includes(config.dock)?-1:1;
-  c.strokeStyle=t.secondary;c.lineWidth=1.5;
-  c.beginPath();c.moveTo(w-17,y-1.5*sign);c.lineTo(w-13,y+2*sign);c.lineTo(w-9,y-1.5*sign);c.stroke();
+  return '收起时，'+description;
 }
 function guardReading(s){
   if(s.severity>0&&s.severity>=(s.brainAlert||0))return s.warning?.trim()||'查看预警';
@@ -216,7 +290,7 @@ function slotData(slot,w){
   if(k.startsWith('disk'))name=name.replace(/^盘 ([12])/,(_,i)=>disk(i));
   if(k==='drives')v=Math.max(...drives.map(i=>s['disk'+i+'Temp']).filter(finite));
   if(frameMissing||mediaMissing||['spikes','phiStutter'].includes(k)&&s.frameCount<10)v=null;
-  const places=k==='phiStutter'?3:k==='dpc'?2:['GiB','ms','核','MiB/s'].includes(u)?1:0;
+  const places=k==='phiStutter'?3:k==='dpc'?2:k==='cpuPower'||['GiB','ms','核','MiB/s'].includes(u)?1:0;
   let value=num(v,places);
   if(value==='0'&&v>0&&(k==='phiStutter'||k==='dpc'))value=k==='phiStutter'?'<0.001':'<0.01';
   const temp=(prefix,d)=>w>=72&&finite(d)?prefix+' '+num(d,0)+'°C':prefix;
@@ -267,7 +341,8 @@ function slotData(slot,w){
   const noCapacity=k==='vram'&&!(s.vramTotal>0);
   if(noCapacity)sub='';
   const values=frameMissing||mediaMissing||noCapacity?[]:(model.series[k]||[]).slice(-count);
-  const max=k==='vram'&&s.vramTotal>0?s.vramTotal:model.maximum[k]||Math.max(1,...values.filter(finite));
+  const max=k==='vram'&&s.vramTotal>0?s.vramTotal:
+    k==='cpuPower'?Math.max(253,finite(v)?v:0,...values.filter(finite)):model.maximum[k]||Math.max(1,...values.filter(finite));
   const pct=finite(v)&&!noCapacity?100*v/max:null;
   return {name,compact,value:value||'—',unit:value&&value!=='—'?u:'',sub,level,values,max,pct};
 }
@@ -384,7 +459,65 @@ function previewTools(){
     '<span class="preview-guide">拖动排序 · 单击编辑</span>'+
     '<button type="button" id="compareLayout" aria-expanded="false" aria-controls="savedPreview" disabled>'+
     icon('eye')+'对照已应用</button>';
-  hint.insertAdjacentHTML('afterend','<div id="savedPreview" hidden><span></span><div><canvas role="img"></canvas></div></div>');
+  hint.insertAdjacentHTML('afterend','<div id="savedPreview" hidden><span></span><canvas id="savedPill" role="img"></canvas>'+
+    '<div><canvas id="savedBar" role="img"></canvas></div></div>');
+}
+function syncPillControls(){
+  const p=config.profiles[page],before=saved.profiles[page];
+  for(const field of ['pillLeft','pillRight']){
+    const el=$('#'+field);
+    if(!el.options.length)el.innerHTML=pillGroups.map(([group,rows])=>
+      '<optgroup label="'+group+'">'+rows.map(([id,name])=>'<option value="'+id+'">'+name+'</option>').join('')+'</optgroup>').join('');
+    if(el.value!==p[field])el.value=p[field];
+    el.title=pillName(p[field])+' · 选择另一栏的读数将自动交换';
+  }
+  $('#pillReset').disabled=p.pillLeft==='cpu'&&p.pillRight==='gpu';
+  const restore=$('#pillRestore');
+  restore.hidden=before.pillLeft==='cpu'&&before.pillRight==='gpu';
+  restore.disabled=p.pillLeft===before.pillLeft&&p.pillRight===before.pillRight;
+  restore.title='还原已应用的双栏 · '+pillName(before.pillLeft)+' / '+pillName(before.pillRight);
+}
+// Update both sides in one draft edit. Expanded slot history stays independent.
+function setPillPair(left,right,action){
+  const p=config.profiles[page];
+  if(p.pillLeft===left&&p.pillRight===right)return;
+  p.pillLeft=left;p.pillRight=right;
+  syncPillControls();syncSlotTools();mark();preview();
+  $('#pillNotice').textContent=(action?action+'，':'')+'左栏 '+pillName(left)+'，右栏 '+pillName(right);
+}
+$('#pillEditor').addEventListener('input',e=>{
+  if(!config||saving||tab!==1||!e.target.matches('select'))return;
+  const {pillLeft:left,pillRight:right}=config.profiles[page];
+  const first=e.target.id==='pillLeft',id=e.target.value;
+  if(id===(first?right:left)){
+    setPillPair(right,left,'已自动交换');
+    toast('两栏不能重复，已自动交换');
+  }else setPillPair(first?id:left,first?right:id);
+});
+function syncPillPin(){
+  const pinned=config.horizon.pinned,wasPinned=saved.horizon.pinned;
+  const notice=$('#pillPinned');
+  notice.hidden=!pinned&&!wasPinned;
+  if(notice.hidden)return;
+  const detail=model.demo?'模拟体验只在此处预览。':'要临时查看双栏，在托盘菜单中选「收起悬浮条」。';
+  $('#pillPinGuide').textContent=pinned?
+    (wasPinned?'所有布局已固定展开。':'应用后所有布局都会固定展开。')+detail:
+    '草稿已取消所有布局的固定展开。'+(config.dodge?'应用后，移开鼠标会自动收起。':'应用后仍可手动收起。');
+  $('#pillTogglePin').textContent=pinned?'取消固定':'恢复固定';
+  $('#pillTogglePin').title='只更改草稿，应用后对所有布局生效';
+}
+function pillHint(p,state){
+  if(state)return '采样状态优先显示';
+  if(hudMemoryNotice(model.sample,state))return '内存告急 · 双栏暂隐';
+  const pair=[p.pillLeft,p.pillRight];
+  const empty=pair.filter(id=>id==='ping'&&!config.direct||id==='proxyPing'&&!config.proxy);
+  if(empty.length){
+    if(empty.some(id=>finite(model.sample[id])))return model.testing?'线路留空 · 延迟仅示例':'应用后不再探测此线路';
+    return '线路留空 · 见网络探测';
+  }
+  if(pair.some(id=>model.frameFields.includes(id))&&!hasHudFrames(model.sample))return '— 等待前台帧采样';
+  if(pair.some(id=>pillReading(id).value==='—'))return '— 表示暂时没有读数';
+  return '按布局保存 · 预警优先';
 }
 function syncBackdrop(){
   const stage=$('.preview-stage');
@@ -398,7 +531,8 @@ new MutationObserver(syncBackdrop).observe(document.documentElement,{attributeFi
 function updateLayoutCompare(){
   const p=config.profiles[page],before=saved.profiles[page];
   const button=$('#compareLayout');
-  button.disabled=config.monitor===saved.monitor&&!['slots','theme','opacity','cut','refraction'].some(k=>JSON.stringify(p[k])!==JSON.stringify(before[k]));
+  button.disabled=config.monitor===saved.monitor&&config.dock===saved.dock&&
+    !['slots','theme','opacity','cut','refraction','pillLeft','pillRight'].some(k=>JSON.stringify(p[k])!==JSON.stringify(before[k]));
   button.title=button.disabled?'修改读数、配色或材质后可对照':'用同一时刻的读数查看原布局';
   if(button.disabled){
     button.setAttribute('aria-expanded','false');
@@ -414,7 +548,6 @@ function preview(){
     const sig=JSON.stringify([id,p.slots.map(s=>s.id),g.width,g.slots]);
     if(stage.dataset.sig!==sig){
       stage.dataset.sig=sig;
-      $('#capsule').innerHTML='<canvas role="img"></canvas>';
       stage.innerHTML='<div class="rendered '+id+'" style="width:'+g.width+'px"><canvas aria-hidden="true"></canvas>'+
         g.slots.map((r,i)=>'<button draggable="true" data-slot="'+i+'" style="left:'+r.x+'px;width:'+r.width+'px;--tone:'+t.accent+'"></button>').join('')+'</div>';
       $('#width').textContent='收起 196 × 26 · 展开 '+g.width+' × 48 DIP';
@@ -438,18 +571,20 @@ function preview(){
     $('[data-step-slot="-1"]').disabled=selected===0;
     $('[data-step-slot="1"]').disabled=selected===p.slots.length-1;
     const k=Math.min(3,Math.max(1,devicePixelRatio)),state=hudState();
-    const pill=$('#capsule canvas'),s=model.sample,memory=hudMemoryNotice(s,state);
-    pill.setAttribute('aria-label','收起时，'+(state||memory?.join(' ').replace('<1','不足 1')||
-      'CPU '+num(s.cpu,0)+(finite(s.cpu)?'%':'')+'，GPU '+num(s.gpu,0)+(finite(s.gpu)?'%':'')));
-    paintPill(hudCanvas(pill,196,26,k),t,state);
+    const pill=$('#capsule canvas'),notePill=pillHint(p,state);
+    if($('#pillHint').textContent!==notePill)$('#pillHint').textContent=notePill;
+    pill.setAttribute('aria-label',paintPill(hudCanvas(pill,196,26,k),t,state,p));
     const captions=paintBar(hudCanvas($('#preview canvas'),g.width,48,k),p,g,t,selected,state);
     const prior=$('#savedPreview');
     if(!prior.hidden){
-      const original=saved.profiles[page],geo=geometryFor(original,saved.monitor),bar=prior.querySelector('canvas');
-      const caption='已应用 · '+original.name+' · '+original.slots.length+' 项 · '+geo.width+' DIP';
+      const original=saved.profiles[page],geo=geometryFor(original,saved.monitor),bar=$('#savedBar');
+      const savedPill=$('#savedPill'),originalTheme=hudColors(original);
+      savedPill.setAttribute('aria-label','已应用。'+paintPill(hudCanvas(savedPill,196,26,k),originalTheme,state,original,saved.dock));
+      const caption='已应用 · '+original.name+' · 收起 '+pillName(original.pillLeft)+' / '+pillName(original.pillRight)+
+        ' · 展开 '+original.slots.length+' 项 · '+geo.width+' DIP';
       const heading=prior.querySelector('span');
       if(heading.textContent!==caption)heading.textContent=caption;
-      const values=paintBar(hudCanvas(bar,geo.width,48,k),original,geo,hudColors(original),-1,state);
+      const values=paintBar(hudCanvas(bar,geo.width,48,k),original,geo,originalTheme,-1,state);
       bar.setAttribute('aria-label',caption+'。'+values.join('；'));
     }
     for(const button of stage.querySelectorAll('[data-slot]')){
@@ -479,7 +614,7 @@ function exportPreview(){
     hudBox(c,36,y-16,w-72,.75,paper.secondary,.32);
     put(c,'title',title,36,y+13,50,paper.primary);
     put(c,'body',themeDetails[id],86,y+13,w-339,paper.secondary);
-    c.save();c.translate(w-232,y);paintPill(c,t,state);c.restore();
+    c.save();c.translate(w-232,y);paintPill(c,t,state,p);c.restore();
     c.save();c.translate(36,y+45);paintBar(c,p,g,t,-1,state);c.restore();
   });
   downloadCanvas(canvas,'Pulse-HUD-'+Date.now()+'.png');
@@ -525,7 +660,7 @@ function restoreSlots(redo){
   config.profiles[page].slots=prior.items;
   selected=prior.selected;
   slots();mark();
-  toast((redo?'已重做':'已撤回')+prior.reason+'，只更改本布局的读数');
+  toast((redo?'已重做':'已撤回')+prior.reason+'，只更改本布局的展开读数');
 }
 function sameSlots(a,b){
   return a.length===b.length&&a.every((s,i)=>['id','style','width','seconds'].every(k=>s[k]===b[i][k]));
@@ -539,9 +674,9 @@ function slotTools(){
     '<button type="button" id="slotRedo" aria-label="重做读数编辑" aria-keyshortcuts="Control+y Control+Shift+z">'+icon('undo')+'</button>';
   add.before(tools);tools.append(add);
   $('.slot-head').insertAdjacentHTML('beforebegin',
-    '<div id="starterRow" class="starter-bar" role="group" aria-label="一键组合，替换本布局的读数">'+
+    '<div id="starterRow" class="starter-bar" role="group" aria-label="一键组合，替换本布局的展开读数">'+
     '<span>一键组合</span>'+starterLayouts.map(p=>'<button type="button" data-starter="'+p.id+'">'+p.name+'</button>').join('')+
-    '</div><p id="slotGuide" class="small">组合只替换这套布局的读数，可逐步撤回。</p>'+
+    '</div><p id="slotGuide" class="small">组合只替换展开读数，可撤回。收起双栏保持不变。</p>'+
     '<button id="fixSlot" type="button" class="plain" hidden></button>'+
     '<p id="probeTip" class="small" hidden><span></span><button class="plain" id="showProbes">查看线路'+icon('arrow',14)+'</button></p>');
 }
@@ -575,12 +710,13 @@ function syncSlotTools(){
     button.setAttribute('aria-pressed',String(sameSlots(list,p.slots)));
     button.title='替换为 '+p.slots.length+' 项 · '+p.slots.map(s=>label(s.id)).join('、');
   }
-  const missing=[];
-  if(!config.direct&&list.some(s=>['ping','jitter','loss'].includes(s.id)))missing.push('A');
-  if(!config.proxy&&list.some(s=>['proxyPing','proxyJitter','proxyLoss'].includes(s.id)))missing.push('B');
+  const p=config.profiles[page],missing=[],pair=[p.pillLeft,p.pillRight];
+  if(!config.direct&&(pair.includes('ping')||list.some(s=>['ping','jitter','loss'].includes(s.id))))missing.push('A');
+  if(!config.proxy&&(pair.includes('proxyPing')||list.some(s=>['proxyPing','proxyJitter','proxyLoss'].includes(s.id))))missing.push('B');
   $('#probeTip').hidden=!missing.length;
   if(missing.length){
-    $('#probeTip span').textContent='线路 '+missing.join('、')+' 留空，应用后不探测。';
+    const demo=model.testing&&missing.some(k=>finite(model.sample[k==='A'?'ping':'proxyPing']));
+    $('#probeTip span').textContent='线路 '+missing.join('、')+' 留空，应用后不探测。'+(demo?'当前延迟为示例。':'');
     $('#showProbes').dataset.probe=missing[0]==='A'?'direct':'proxy';
   }
   updateLayoutCompare();
@@ -617,7 +753,7 @@ function slotSelector(path,sections,w,i){
 function slotFields(w,path){
   const width=field('期望宽度 · DIP',input(path+'width',w.width,'number','min="80" max="320" required'));
   const bad=!Number.isInteger(w.seconds)||w.seconds<5||w.seconds>300;
-  const history=w.style==='gauge'&&model.maximum[w.id]===0?'量程参考 · 秒':
+  const history=w.style==='gauge'&&(model.maximum[w.id]===0||w.id==='cpuPower')?'量程参考 · 秒':
     w.style==='spark'||bad?'历史窗口 · 秒':'';
   // Retain the stored window when it has no effect on this presentation.
   // Keep an invalid edit reachable until the user can correct it.
@@ -682,7 +818,7 @@ function slots(){
   preview();
 }
 function layoutStatus(){
-  $('#layoutStatus').textContent='正在使用「'+saved.profiles[model.page].name+'」'+(saved.auto?'　随场景切换':'　已固定');
+  $('#layoutStatus').textContent='正在使用「'+saved.profiles[model.page].name+'」'+(saved.auto?'　随场景切换':'　固定布局');
   const button=$('#useProfile'),chosen=!config.auto&&config.page===page;
   const pending=saved.auto||saved.page!==page;
   button.disabled=chosen;
@@ -714,6 +850,7 @@ $('#layout').addEventListener('change',e=>{
   // switch in the DOM and preserve the user's stored collapse preference.
   if(e.target.dataset.path==='horizon.pinned')
     $('#layout [data-path="dodge"]').closest('label').outerHTML=autoCollapseControl();
+  if(['horizon.pinned','dodge'].includes(e.target.dataset.path))syncPillPin();
   if(e.target.dataset.path==='auto'){layoutStatus();sceneSummary()}
 });
 function workshop(){
@@ -722,6 +859,8 @@ function workshop(){
   segment($('#profiles'),c.profiles.map(x=>x.name),page,'data-profile');
   layoutStatus();
   previewTools();
+  syncPillControls();
+  syncPillPin();
   const stage=$('.preview-stage');
   if(stage&&!stage.querySelector('.backdrop-toggle')){
     const head=stage.querySelector('.row');
@@ -858,7 +997,7 @@ $('#workshop').addEventListener('click',e=>{
     rememberSlots('套用「'+preset.name+'」');
     p.slots=structuredClone(preset.slots);
     selected=0;slots();mark();
-    toast('已将「'+preset.name+'」写入草稿，可撤回本次组合');
+    toast('已更新「'+preset.name+'」展开读数，收起双栏保持不变');
     return;
   }
   if(d.profile!=null){
@@ -896,6 +1035,19 @@ $('#workshop').addEventListener('click',e=>{
     p.slots.splice(+d.remove,1);slots();mark();$('.slot.active .grip').focus({preventScroll:true});return;
   }
   switch(el.id){
+    case 'pillTogglePin':
+      $('#layout [data-path="horizon.pinned"]').click();
+      $('#pillNotice').textContent=config.horizon.pinned?'草稿已恢复固定展开':'草稿已取消固定展开';
+      if($('#pillPinned').hidden)$('#pillLeft').focus({preventScroll:true});
+      break;
+    case 'pillSwap':setPillPair(p.pillRight,p.pillLeft,'已交换');break;
+    case 'pillRestore':case 'pillReset':{
+      const before=saved.profiles[page];
+      if(el.id==='pillRestore')setPillPair(before.pillLeft,before.pillRight,'已还原已应用的双栏');
+      else setPillPair('cpu','gpu','已恢复默认双栏');
+      $('#pillLeft').focus({preventScroll:true});
+      break;
+    }
     case 'slotUndo':case 'slotRedo':{
       restoreSlots(el.id==='slotRedo');
       if(el.disabled)$(el.id==='slotUndo'?'#slotRedo':'#slotUndo').focus({preventScroll:true});

@@ -34,6 +34,7 @@ static partial class Studio
         readonly int count, frameCount, mediaCount;
         readonly bool five, reset;
         readonly long[] times, power;
+        readonly CpuPowerPoint[] cpuPower;
         readonly int[] signals;
         readonly double[] rooms;
         readonly float[] values;
@@ -60,6 +61,7 @@ static partial class Studio
             signals = new int[count];
             rooms = new double[count];
             power = !five ? new long[count] : [];
+            cpuPower = !five ? new CpuPowerPoint[count] : [];
             values = new float[count * width];
             for (int i = 0; i < count; i++)
             {
@@ -67,7 +69,11 @@ static partial class Studio
                 times[i] = stamps[slot];
                 signals[i] = (slow ? board.Signals5 : board.Signals)[slot];
                 rooms[i] = (slow ? board.Room5 : board.Room)[slot];
-                if (!five) power[i] = board.powerStamps[slot];
+                if (!five)
+                {
+                    power[i] = board.powerStamps[slot];
+                    cpuPower[i] = board.cpuPowerPoints[slot];
+                }
                 for (int k = 0; k < width; k++)
                     values[i * width + k] = ring[k].At(count - 1 - i);
             }
@@ -106,6 +112,12 @@ static partial class Studio
                     for (int k = 0; k < width; k++) Cell(w, i, k);
                     w.WriteNumberValue(signals[i]);
                     Room(w,i);
+                    if (!five)
+                    {
+                        w.WriteNumberValue(cpuPower[i].Stamp);
+                        w.WriteNumberValue(cpuPower[i].WindowMs);
+                        w.WriteStringValue(cpuPower[i].Source);
+                    }
                     w.WriteEndArray();
                 }
                 w.WriteEndArray();
@@ -123,6 +135,15 @@ static partial class Studio
             w.WriteEndArray();
             if (!five)
             {
+                w.WriteStartArray("cpuPowerStamp");
+                foreach (var p in cpuPower) w.WriteNumberValue(p.Stamp);
+                w.WriteEndArray();
+                w.WriteStartArray("cpuPowerWindowMs");
+                foreach (var p in cpuPower) w.WriteNumberValue(p.WindowMs);
+                w.WriteEndArray();
+                w.WriteStartArray("cpuPowerSource");
+                foreach (var p in cpuPower) w.WriteStringValue(p.Source);
+                w.WriteEndArray();
                 w.WriteStartArray("gpuPowerStamp");
                 foreach (var t in power) w.WriteNumberValue(t);
                 w.WriteEndArray();

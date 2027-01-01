@@ -1,6 +1,6 @@
 # PawnIO Modules · IntelMSR 0.2.3
 
-Copyright (C) 2025 namazso. 本构建把上游未修改的 IntelMSR.bin 嵌入 Pulse.exe，仅用于读取 Intel 封装温度基准与封装热状态。Pulse 不分发或安装 PawnIO 驱动和 PawnIOLib.dll。
+Copyright (C) 2025 namazso. 本构建把上游未修改的 IntelMSR.bin 嵌入 Pulse.exe，仅用于读取 Intel 温度基准、封装热状态、RAPL 能量单位与封装累计能耗。Pulse 不分发或安装 PawnIO 驱动和 PawnIOLib.dll。
 
 - [上游发布页](https://github.com/namazso/PawnIO.Modules/releases/tag/0.2.3) 与[对应源码](https://github.com/namazso/PawnIO.Modules/tree/0.2.3)。原始发布压缩包的 SHA-256 为 D260E038A592790FCA010CA7E0AACFAC8AB65ADCA3CC5880E8E817438B4C749C。
 - IntelMSR.bin 的 SHA-256 为 ED41A0D0DE082F4668A9CACCB9681EBBAD97A8ED3452C41918DDA1EB454B77A9。程序包只包含程序内的资源，完整源码包另附同一份模块。

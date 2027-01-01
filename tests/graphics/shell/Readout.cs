@@ -59,7 +59,7 @@ static unsafe partial class Shell
         FillWhisper(bar, other, false);
         var ordinary = System.Text.Json.JsonSerializer.SerializeToElement(other, Json.Default.Sample);
         Check(ordinary.GetProperty("capsuleMemory").ValueKind == System.Text.Json.JsonValueKind.Null && bar.CapsuleUnit == "" &&
-            bar.CapsuleLabel == "11%" && bar.CapsuleValue == "31%" && bar.Severity == 3,
+            bar.PillLeft == PillReading.Percent("CPU",11) && bar.PillRight == PillReading.Percent("GPU",31) && bar.Severity == 3,
             "recovery hold keeps its icon and explicitly clears the alarm in delta telemetry");
         var tinyChange = MemoryAlarm(450.2);
         tinyChange.Time += 1000;

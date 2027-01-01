@@ -26,6 +26,7 @@ internal static partial class Regression
         long time=DateTimeOffset.Now.ToUnixTimeMilliseconds();
         var sample=new Sample{Time=time,Scene="Competitive",GameForeground=true,GamePresent=true,ForegroundPid=100,
             FrameSource="前台提交",ForegroundFrames=true,FrameCount=210,Fps=210,Low=160,P50=4.7,P95=5.2,
+            CpuPower=68.125,CpuPowerStamp=time-185,CpuPowerWindowMs=920,CpuPowerSource=CpuPowerPoint.Rapl,
             GpuPower=108.5,GpuPowerStamp=time-720,ShieldedCount=2,PackingCount=4,Leases=6};
         string csv=Path.Combine(folder,"hardware-"+DateTimeOffset.FromUnixTimeMilliseconds(time).LocalDateTime.ToString("yyyyMMdd")+".csv");
         File.WriteAllText(csv,"Time,Scene,Alert,Source,fps,low,gameForeground\n"+
@@ -35,8 +36,9 @@ internal static partial class Regression
         Check(rows.Length==2 && rows[0].Split(',').Length==rows[1].Split(',').Length,"CSV header and row widths agree");
         int old=0,fresh=0;
         ReplayCsv.Day(DateTimeOffset.FromUnixTimeMilliseconds(time).LocalDateTime,row=>{
-            if(row.Get(Catalog.Map["fps"])==200 && row.PowerStamp==0)old++;
-            if(row.Get(Catalog.Map["fps"])==210 && row.PowerStamp==time-720 && row.Get(Catalog.Map["gpuPower"])==108.5)fresh++;
+            if(row.Get(Catalog.Map["fps"])==200 && row.PowerStamp==0 && row.CpuPower==default)old++;
+            if(row.Get(Catalog.Map["fps"])==210 && row.PowerStamp==time-720 && row.Get(Catalog.Map["gpuPower"])==108.5 &&
+                row.CpuPower==new CpuPowerPoint(time-185,920,CpuPowerPoint.Rapl) && row.Get(Catalog.Map["cpuPower"])==68.125)fresh++;
         },true);
         Check(old==1 && fresh==1, "read pre-upgrade and current CSV together, keep measurement time");
         using(var status=JsonDocument.Parse(File.ReadAllText(Path.Combine(folder,"status.json"))))

@@ -102,6 +102,8 @@ const PulseResearch=(()=>{
       finite(s.pCore)&&finite(s.eCore)?'P '+percent(s.pCore)+' · E '+percent(s.eCore):tempOk?'CPU 封装温度':'温度暂不可用';
     setVital('#vitalCpu',percent(s.cpu)+(tempOk?' · '+temp(s.cpuTemp):''),ready?cpuHint:'等待传感器',
       s.throttled?'crit':tempOk&&s.cpuTemp>=90?'warn':'');
+    if(ready&&s.cpuPowerSource)$('#vitalCpu').title+='。功耗来源与采样口径　'+
+      cpuPowerNote(s.cpuPower,s.cpuPowerSource,s.cpuPowerStamp,s.cpuPowerWindowMs);
     const hasFrames=s.foregroundFrames&&model.aether.currentFrames!==false&&s.frameCount>0&&finite(s.fps);
     const frameText=s.gpuThrottled?'已检测到热降频':hasFrames?'前台 '+num(s.fps,0)+' FPS':finite(s.mediaFps)?'播放 '+num(s.mediaFps,0)+' FPS':
       frameSourceLimited()?'帧采集受限':finite(s.gpuPower)?'功耗 '+num(s.gpuPower,1)+' W':'暂无提交帧';
@@ -436,6 +438,8 @@ const PulseResearch=(()=>{
     if(event)header.push('CommitTimeISO',...timed.map(k=>k+'TimeISO'));
     const power=cols.includes('gpuPower')&&Array.isArray(series.gpuPowerStamp);
     if(power)header.push('GpuPowerSensorISO');
+    const cpu=cols.includes('cpuPower')&&Array.isArray(series.cpuPowerStamp);
+    if(cpu)header.push('CpuPowerSensorISO','CpuPowerWindowMs','CpuPowerSource');
     const lines=[header.map(csvCell).join(',')];
     const iso=t=>finite(t)&&Math.abs(t)<=8.64e15?new Date(t).toISOString():'';
     for(let k=0;k<(indexes?indexes.length:hi-lo+1);k++){
@@ -453,6 +457,11 @@ const PulseResearch=(()=>{
       if(power){
         const at=series.gpuPowerStamp[i];
         row.push(finite(series.gpuPower?.[i])&&at>0?iso(at):'');
+      }
+      if(cpu){
+        const stamp=series.cpuPowerStamp[i],span=series.cpuPowerWindowMs?.[i];
+        const valid=finite(series.cpuPower?.[i])&&stamp>0;
+        row.push(valid?iso(stamp):'',valid&&span>0?span:'',valid?series.cpuPowerSource?.[i]:'');
       }
       lines.push(row.map(csvCell).join(','));
     }
@@ -585,7 +594,7 @@ const PulseResearch=(()=>{
     if(kind==='memory')changeGroup(7,true);
     else{
       const gpu=['gpu','gpuTemp','fps','p99','mediaFps','mediaP99','gpuPower','vram','gpuMHz','nvDec','nvEnc'];
-      const cpu=['cpu','cpuTemp','pCore','eCore','cpuPower','cpuMHz'];
+      const cpu=['cpu','cpuTemp','cpuPower','pCore','eCore','cpuMHz'];
       const candidates=kind==='cpu'?cpu:gpu;
       const [from,to]=frameLimits();
       const sampled=id=>series[id]?.slice(from,to+1).some(finite);
@@ -600,7 +609,7 @@ const PulseResearch=(()=>{
         if(!companion)return toast('当前只有一项可用读数，已保留原曲线。');
         available.push(companion);
       }
-      applyCustomList(available.slice(0,4));
+      applyCustomList(available.slice(0,kind==='cpu'&&available.includes('cpuPower')?5:4));
     }
     focusChart();
   }
@@ -641,6 +650,14 @@ const PulseResearch=(()=>{
     const list=[
       ['监看主页','实时趋势与决策','live monitor','waveform',()=>{go(0);window.scrollTo(0,0)}],
       ['悬浮条工坊','布局、主题与预览','hud bar workshop','monitor',()=>go(1)],
+      ['简洁双栏','选择收起时的左右读数','悬浮条 状态栏 小条 两栏 胶囊 pill compact hud','monitor',()=>{
+        go(1);
+        if(tab!==1)return;
+        $('#pillEditor').scrollIntoView({block:'center'});$('#pillLeft').focus({preventScroll:true});
+      }],
+      ['温度与功耗','对照处理器与显卡的温度和功耗','cpu gpu 封装 RAPL PawnIO power','waveform',monitor(()=>{
+        applyCustomList(researchPresets.find(p=>p.id==='thermal').ids);focusChart();
+      })],
       ['调度策略','预设、开关与规则','rules brain policy','sliders',()=>go(2)],
       ['决策记录','卡顿回看与调度明细','audit log history','activity',()=>go(3)],
       ['搜索调度明细','按场景、时段和关键词筛选','find audit 搜索记录','search',findRecords],

@@ -85,29 +85,43 @@ internal abstract partial class WidgetPainter
         Box(at - pixel * .5f, y - 3, 2 * pixel, 4.4f, color);
     }
 
-    private void CapsuleReading(int column, string label, string value, float x, float y, float room, uint channel)
+    private void CapsuleReading(int column, in PillReading reading, float x, float y, float room, uint channel)
     {
-        bool measured = !string.IsNullOrEmpty(value) && value[^1] == '%';
-        Face caption = Measure(column, label, Face.Caption) <= 26 ? Face.Caption : Face.Unit;
-        Fit(column, label, caption, x, y - 1.5f, 26, measured ? channel : secondary);
-        if (!measured)
+        if (room < 4) return;
+        string label = reading.Label;
+        Span<char> buffer = stackalloc char[12];
+        var digits = buffer[..reading.Format(buffer)];
+        if (reading.Measured)
         {
-            Fit(column + 1, "—", Face.Pill, x + 24, y - 1.5f, room - 24, secondary, 2);
-            return;
+            bool dial = reading.Dial >= 0;
+            float mid = dial ? y - 1.5f : y;
+            // Leave the original percentage columns and dial geometry intact.
+            // Give each smaller type size its own cache entries. A long unit
+            // should not evict and reshape its label on every single sample.
+            for (int pass = 0; pass < 3; pass++)
+            {
+                int run = column + pass * Columns;
+                Face caption = pass == 0 ? Face.Caption : Face.Narrow;
+                Face figures = pass == 0 ? Face.Pill : pass == 1 ? Face.PillSmall : Face.PillTiny;
+                Face suffix = pass < 2 ? Face.Unit : Face.PillUnit;
+                float a = Measure(run, label, caption);
+                float b = Measure(run + 1, digits, figures);
+                float u = Measure(run + 2, reading.Unit, suffix);
+                float gap = pass == 2 ? 1.25f : 2;
+                float valueLeft = reading.Unit == "%" && pass == 0 ? MathF.Max(26, a) : a + gap;
+                float available = room - valueLeft - u - (u > 0 ? gap : 0);
+                if (b > available) continue;
+                Text(run, x, mid, a, channel);
+                Text(run + 1, x + valueLeft, mid - .3f, available, ink, 2);
+                if (u > 0) Text(run + 2, x + room - u, mid + .5f, u, secondary);
+                if (dial) Dial(x, y + 8, room - 1, reading.Dial, channel);
+                return;
+            }
         }
-        float unit = Measure(column + 2, "%", Face.Unit);
-        float available = room - 28 - unit;
-        var face = Face.Pill;
-        int length = value.Length - 1;
-        if (Measure(column + 1, value.AsSpan(0, length), face) > available)
-        {
-            face = Face.Narrow;
-            Measure(column + 1, value.AsSpan(0, length), face);
-        }
-        Text(column + 1, x + 26, y - 1.8f, available, ink, 2);
-        Text(column + 2, x + room - unit, y - 1, unit, secondary);
-        if (int.TryParse(value.AsSpan(0, length), out int n))
-            Dial(x, y + 8, room - 1, n, channel);
+        // Missing or too narrow: never leave a dial or truncate a quantity.
+        Face face = Measure(column, label, Face.Caption) <= 26 ? Face.Caption : Face.Unit;
+        Fit(column, label, face, x, y - 1.5f, MathF.Min(26, room), secondary);
+        Fit(column + 1, "—", Face.Pill, x + 24, y - 1.5f, room - 24, secondary, 2);
     }
 
     private void DrawMemoryNotice(BarFrame f, float w, float y, uint signal)
@@ -146,18 +160,16 @@ internal abstract partial class WidgetPainter
             Fit(1, f.CapsuleSub, Face.Body, w >= 128 ? 36 : 8, y, w >= 128 ? w - 65 : w - 30, signal);
         else if (memory)
             DrawMemoryNotice(f, w, y, signal);
-        else if (w < 128)
-        {
-            Fit(1, "CPU", Face.Caption, 7, y, 27, accent);
-            Fit(2, f.CapsuleLabel, Face.Compact, 35, y, w - 58, ink, 2);
-        }
         else if (w < 190)
-            CapsuleReading(1, "CPU", f.CapsuleLabel, 33, y, w - 59, accent);
+        {
+            float left = w < 128 ? 7 : 33;
+            CapsuleReading(1, f.PillLeft, left, y, w - left - 26, accent);
+        }
         else
         {
             float room = (w - 66) / 2;
-            CapsuleReading(1, "CPU", f.CapsuleLabel, 33, y, room, accent);
-            CapsuleReading(4, "GPU", f.CapsuleValue, 43 + room, y, room, rail);
+            CapsuleReading(1, f.PillLeft, 33, y, room, accent);
+            CapsuleReading(4, f.PillRight, 43 + room, y, room, rail);
         }
         if (f.CapsuleHover)
             Box(w - 21, 2, 17, 2 * y - 4, signal, .14f, 5);

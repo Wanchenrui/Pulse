@@ -1,10 +1,35 @@
 namespace Pulse;
 
+// Only these source labels may leave the live sample for historical
+// series. A diagnostic string is not the origin of a valid watt reading.
+internal readonly record struct CpuPowerPoint(long Stamp,int WindowMs,string Source)
+{
+    internal const string Rapl="Intel RAPL · PawnIO", Gadget="HWiNFO Gadget", Demo="模拟封装功耗";
+    internal static CpuPowerPoint Create(long stamp,int window,string source,long time) =>
+        source switch
+        {
+            Rapl or Demo when window is >=250 and <=3500 && Sample.ValidStamp(stamp,time,2500)
+                => new(stamp,window,source),
+            Gadget when window==0 && Sample.ValidStamp(stamp,time,3500) => new(stamp,0,Gadget),
+            _ => default
+        };
+}
+
 partial class Sample
 {
     // Temperatures in °C, load/fan/life/volume/battery in %, power in W, clocks in MHz.
     // CpuStamp is the hardware query or original sensor export time in UTC Unix milliseconds. Zero = no validated fresh package and throttle pair.
     public long CpuStamp;
+    // End of the energy interval (or export generation), independent of DTS.
+    public long CpuPowerStamp;
+    public int CpuPowerWindowMs;
+    public string CpuPowerSource="";
+    internal CpuPowerPoint PowerPoint(long time)=>double.IsFinite(CpuPower)
+        ? CpuPowerPoint.Create(CpuPowerStamp,CpuPowerWindowMs,CpuPowerSource,time) : default;
+    // Local diagnostics only. The native measurement uses the full QPC interval.
+    internal uint CpuEnergyDelta;
+    internal int CpuEnergyExponent;
+    internal long CpuPowerElapsed;
     // UTC Unix ms. HWiNFO uses its export generation. Driver fields use query time, never log time.
     public long GpuLoadStamp, GpuPowerStamp, GpuTempStamp, GpuDriverStamp;
     public long GpuPowerAgeMs = -1;

@@ -148,37 +148,53 @@ internal sealed unsafe class IntelPackageReader : IDisposable
         return null;
     }
 
-    internal IntelDts.Reading SampleOnce()
+    internal string? EnsureOpen()=>device==0 ? Open() : null;
+
+    internal IntelDts.Reading Temperature()
     {
-        if (device==0)
-        {
-            string? failure=Open();
-            if (failure!=null) return Failed(failure);
-        }
-        // The two named Intel fields are the entire hardware surface of Pulse.
-        // Confirm the target and active thermal bit in the same short sample.
+        // Capture the thermal reference and current state before the
+        // independent energy queries. Never mix their freshness or flags.
         long tick=Environment.TickCount64;
         long utc=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         ulong temperatureTarget=0x1a2, packageStatus=0x1b1, tj=0, status=0;
         nuint count=0;
         fixed(byte* fn="ioctl_read_msr\0"u8)
         {
-            if (read(device,fn,&temperatureTarget,1,&tj,1,&count)!=0 || count!=1) return Failed(BadTarget);
+            if (read(device,fn,&temperatureTarget,1,&tj,1,&count)!=0 || count!=1) return IntelDts.Reading.Failure(BadTarget);
             count=0;
-            if (read(device,fn,&packageStatus,1,&status,1,&count)!=0 || count!=1) return Failed(BadTemperature);
+            if (read(device,fn,&packageStatus,1,&status,1,&count)!=0 || count!=1) return IntelDts.Reading.Failure(BadTemperature);
         }
-        if (Environment.TickCount64-tick is <0 or >250) return Failed(IntelDts.Stale);
-        return IntelDts.Decode(tj,status,utc,tick,out var r) ? r : Failed(BadTemperature);
+        if (Environment.TickCount64-tick is <0 or >250) return IntelDts.Reading.Failure(IntelDts.Stale);
+        return IntelDts.Decode(tj,status,utc,tick,out var r) ? r : IntelDts.Reading.Failure(BadTemperature);
     }
 
-    private IntelDts.Reading Failed(string reason)
+    private IntelRapl counter;
+
+    internal IntelRapl.Reading Power()
     {
-        Dispose();
-        return IntelDts.Reading.Failure(reason);
+        ulong powerUnit=0x606, packageEnergy=0x611, units=0, energy=0;
+        nuint count=0;
+        long start=Stopwatch.GetTimestamp(),before,after;
+        fixed(byte* fn="ioctl_read_msr\0"u8)
+        {
+            if(read(device,fn,&powerUnit,1,&units,1,&count)!=0 || count!=1)
+                return counter.Reset(IntelRapl.BadUnit);
+            count=0;
+            before=Stopwatch.GetTimestamp();
+            if(read(device,fn,&packageEnergy,1,&energy,1,&count)!=0 || count!=1)
+                return counter.Reset(IntelRapl.BadCounter);
+            after=Stopwatch.GetTimestamp();
+        }
+        long tick=Environment.TickCount64;
+        long utc=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        if(after<before || after-before>Stopwatch.Frequency/40 || after-start>Stopwatch.Frequency/10)
+            return counter.Reset(IntelRapl.Delayed);
+        return counter.Observe(units,energy,utc,tick,before+(after-before)/2);
     }
 
     public void Dispose()
     {
+        counter=default;
         if (device!=0) {close(device);device=0;}
         if (lib!=0) {FreeLibrary(lib);lib=0;}
         read=null;
@@ -188,16 +204,17 @@ internal sealed unsafe class IntelPackageReader : IDisposable
 
 // Dedicated background thread. Prefetch requests are coalesced, no hardware
 // work, waiting or allocation on the fast frame / HUD path.
-internal sealed class IntelDtsWorker : IDisposable
+internal sealed class IntelPackageWorker : IDisposable
 {
     private readonly AutoResetEvent next=new(false);
     private readonly object gate=new();
     private readonly Thread thread;
     private volatile bool exit;
     private IntelDts.Reading latest;
+    private IntelRapl.Reading power;
     private long previous=-1;
 
-    internal IntelDtsWorker()
+    internal IntelPackageWorker()
     {
         thread=new Thread(Loop){Name="Pulse · CPU package",IsBackground=true,Priority=ThreadPriority.BelowNormal};
         thread.Start();
@@ -213,32 +230,67 @@ internal sealed class IntelDtsWorker : IDisposable
 
     internal void Copy(Sample s,long tick)
     {
-        IntelDts.Reading result;
-        lock(gate) result=latest;
-        result.Publish(s,tick,DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+        IntelDts.Reading temperature;
+        IntelRapl.Reading energy;
+        lock(gate){temperature=latest;energy=power;}
+        long utc=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        temperature.Publish(s,tick,utc);
+        energy.Publish(s,tick,utc);
     }
 
     private void Loop()
     {
         using var reader=new IntelPackageReader();
-        long retry=0;
+        long retry=0,temperatureRetry=0,powerRetry=0;
         while(!exit)
         {
             next.WaitOne();
             if(exit) break;
-            if(Environment.TickCount64<retry) continue;
-            IntelDts.Reading reading;
-            try {reading=reader.SampleOnce();}
+            long now=Environment.TickCount64;
+            if(now<retry) continue;
+            string? failure;
+            try
+            {
+                failure=reader.EnsureOpen();
+                if(failure==null)
+                {
+                    // A missing RAPL register must never discard a valid DTS
+                    // measurement or throttle temperature polling, or vice versa.
+                    if(now>=temperatureRetry)
+                    {
+                        var temp=reader.Temperature();
+                        lock(gate) latest=temp;
+                        temperatureRetry=temp.Info==null ? 0 : now+15000;
+                    }
+                    if(now>=powerRetry)
+                    {
+                        var watts=reader.Power();
+                        lock(gate) power=watts;
+                        powerRetry=watts.Info is IntelRapl.BadUnit or IntelRapl.BadCounter or IntelRapl.Delayed ? now+15000 : 0;
+                    }
+                    if(temperatureRetry>0 && powerRetry>0)
+                    {
+                        reader.Dispose();
+                        retry=Math.Min(temperatureRetry,powerRetry);
+                        temperatureRetry=powerRetry=0;
+                    }
+                    continue;
+                }
+            }
             catch(Exception ex) when (ex is IOException or UnauthorizedAccessException or BadImageFormatException or
                 DllNotFoundException or EntryPointNotFoundException or System.Security.SecurityException or InvalidOperationException or
                 ArgumentException or CryptographicException or NotSupportedException)
             {
-                reader.Dispose();
-                reading=IntelDts.Reading.Failure(IntelDts.Unavailable);
+                failure="CPU 封装传感器暂不可用";
             }
-            lock(gate) latest=reading;
-            if(reading.Info!=null)
-                retry=Environment.TickCount64+(reading.Info is IntelDts.Incompatible or IntelDts.Denied ? 300000 : 15000);
+            reader.Dispose();
+            lock(gate)
+            {
+                latest=IntelDts.Reading.Failure(failure);
+                power=IntelRapl.Reading.Failure(failure);
+            }
+            temperatureRetry=powerRetry=0;
+            retry=Environment.TickCount64+(failure is IntelDts.Incompatible or IntelDts.Denied ? 300000 : 15000);
         }
     }
 
