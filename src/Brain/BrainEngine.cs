@@ -18,6 +18,7 @@ internal sealed class BrainEngine : IDisposable
     private readonly WorkloadClassifier classifier = new();
     private readonly ForegroundGuardian guardian = new();
     private readonly MemoryShield memory = new();
+    private readonly CommitEpisode memoryEpisode = new();
     private readonly ThermalPolicy heat = new();
     private readonly BrainAudit audit;
     private readonly RuleBook rules;
@@ -177,7 +178,10 @@ internal sealed class BrainEngine : IDisposable
             fg.IdentityResolved != 0 && fg.Pid == fast.Header.ForegroundPid && fg.ProcessBirth == fast.Header.ForegroundBirth;
         bool trustworthy = sameOwner && fast.Evidence == FrameEvidence.Valid && fast.ForegroundFrames != 0 && fast.IsLoadingScreen == 0;
         if (fg.IdentityResolved != 0) book.ObserveForeground(fg.Pid, fg.ProcessBirth, now);
-        if (authority == AuthorityState.Active && jobs.Count > 0 && jobs.FastConflict(fgEpoch, fg.Pid))
+        if (authority == AuthorityState.Active && jobs.Count > 0 && memory.FastExit(config, fgEpoch, fg.Pid,
+            fast.DominantSwapChain, fast.PresenterPid, trustworthy, fast.PhiStutter))
+            jobs.Release("前台、帧状态或保护设置已变化，撤回内存调整");
+        else if (authority == AuthorityState.Active && jobs.Count > 0 && jobs.FastConflict(fgEpoch, fg.Pid))
             jobs.Release("前台已切换，先撤回后台提示");
         else if (authority == AuthorityState.Active && jobs.Count > 0 && sameOwner)
             jobs.FastRegression(fast, now);
@@ -215,16 +219,22 @@ internal sealed class BrainEngine : IDisposable
         target.Workers = source.Workers;
         target.WorkerMiB = source.WorkerMiB;
         target.GrowthTop = source.GrowthTop;
+        target.Charges = source.Charges;
+    }
+
+    internal static int ProcessCadence(Sample s, double priorWorkers, bool leased, bool play, bool rules)
+    {
+        bool active = leased || WorkerBatches.AtFloor(priorWorkers) || s.Cpu >= 35 || s.PCore >= 55 ||
+            s.CpuTemp >= 80 || s.Available < 4 || LearningWindow.IsStuttering(s) ||
+            MemoryShield.Concern(s.Commit, s.Forecast) || rules;
+        return active ? 850 : play || s.Cpu >= 18 ? 2800 : 5800;
     }
 
     private bool Processes(Sample s, long now, BrainConfig c)
     {
         bool changed = oldPid != s.ForegroundPid || s.Locked != priorLocked || s.Fullscreen != priorFullscreen;
         bool play = book.RunningGameId > 0 || oldScene is "Media" or "Competitive" or "HeavyGame";
-        bool active = jobs.Count > 0 || cached.WorkerCores >= .8 || s.Cpu >= 35 || s.PCore >= 55 || s.CpuTemp >= 80 ||
-            s.Available < 4 || LearningWindow.IsStuttering(s) ||
-            MemoryShield.Concern(s.Commit, s.Forecast) || c.Rules.Length > 0;
-        int cadence = active ? 850 : play || s.Cpu >= 18 ? 2800 : 5800;
+        int cadence = ProcessCadence(s, cached.WorkerCores, jobs.Count > 0, play, c.Rules.Length > 0);
         bool scan = lastScan < 0 || changed || !book.Ready || FreshProcesses || now - lastScan >= cadence;
         if (scan)
         {
@@ -244,6 +254,12 @@ internal sealed class BrainEngine : IDisposable
         return scan;
     }
 
+    // A missing temperature affects only thermal writes. It does not turn
+    // off a user-authorized processor policy with a healthy recovery record.
+    internal static AuthorityState InitialAuthority(bool simulate, bool shadow, bool blocked, bool recovered) =>
+        blocked ? AuthorityState.Blocked : simulate || shadow ? AuthorityState.Observer :
+        recovered ? AuthorityState.Active : AuthorityState.Recovering;
+
     public void Tick(Sample s, BrainConfig config)
     {
         if (disposed) return;
@@ -257,17 +273,14 @@ internal sealed class BrainEngine : IDisposable
             bool blocked = jobs.Blocked || power.Blocked;
             bool dry = config.DryRun || shadow || blocked;
 
-            if (blocked) authority = AuthorityState.Blocked;
-            else if (dry) authority = AuthorityState.Observer;
-            else if (!startupRecoveryDone) authority = AuthorityState.Recovering;
-            else authority = AuthorityState.Active;
+            authority = InitialAuthority(config.DryRun, shadow, blocked, startupRecoveryDone);
 
             // Execute authorized startup crash recovery once on first live Active transition.
             if (authority == AuthorityState.Recovering)
             {
                 jobs.RecoverStartupLeases();
                 // Power ownership is recovered lazily by PowerCoordinator.Tick only with a valid
-                // temperature source and permission. Starting without HWiNFO is observation-only.
+                // temperature source and permission. Missing or stale package readings cannot authorize a new power change.
                 startupRecoveryDone = true;
                 authority = AuthorityState.Active;
             }
@@ -291,11 +304,24 @@ internal sealed class BrainEngine : IDisposable
                     shadow ? "旧版或竞争实例运行中，或进程快照缺失，限制为只读" :
                     dry ? "全局模拟，不发出调度或电源写入" : "自动执行仍需通过每项安全核验"]);
             }
-            if (pressure != (s.GrowthTop.Length > 0))
+            // The threshold and the ranking are independent. Losing a process
+            // snapshot is not evidence that a memory incident has ended.
+            bool rising = MemoryShield.Concern(s.Commit, s.Forecast) || s.GrowthTop.StartsWith("非分页池", StringComparison.Ordinal);
+            var incident = memoryEpisode.Update(now, s.Commit, rising, s.Locked);
+            pressure = memoryEpisode.Open;
+            if (incident != CommitEvent.None)
             {
-                pressure = s.GrowthTop.Length > 0;
-                audit.Add("MEMORY_TREND", "内存增长观察", pressure ? s.Commit >= 95 ? "提交量已达 95%，请保存工作" : "观察增长趋势，核对高增长进程" : "内存风险条件已解除",
-                    dry, pressure ? [s.GrowthTop, "预测按近期增长速度外推，实际占用可能回落"] : ["未执行清理或暂停"]);
+                string note = incident switch
+                {
+                    CommitEvent.Reached => "提交量已达 95%，请保存工作",
+                    CommitEvent.Rising => "持续增长，核对进程占用",
+                    CommitEvent.Interrupted => "提交量读数中断，暂时无法判断",
+                    _ => "增长条件已解除，已连续复查 20 秒"
+                };
+                string context = s.GrowthTop.Length > 0 ? s.GrowthTop :
+                    double.IsFinite(s.Commit) ? $"已提交 {s.Commit:0.0}%" : "缺少提交量读数";
+                audit.Add("MEMORY_TREND", "内存增长观察", note, dry,
+                    [context, "这里只记录观察结果，内存优先级调整另行核验。"]);
             }
 
             // Read fast/sensor bus snapshots when attached.
@@ -307,6 +333,9 @@ internal sealed class BrainEngine : IDisposable
             bool useBusDisk = bus != null;
             if (bus != null)
             {
+                // A fresh bus head does not make the earlier copy used for policy fresh.
+                // Delayed sensor/process reads must not extend the frame evidence window.
+                s.FrameTimingExpired = s.ForegroundFrames && !FrameStamp.FreshAt(s, Stopwatch.GetTimestamp());
                 if (bus.Plane1Fast.TryRead(out var fast))
                 {
                     fgEpoch = fast.Header.ForegroundEpoch;
@@ -373,9 +402,9 @@ internal sealed class BrainEngine : IDisposable
                 sessionExempt, jobs.HealedInstances, jobs.Journal, jobs.ActiveLeases, audit);
 
             // L4: only a reversible, bounded page-priority lease. No forced eviction.
-            bool needMemDrain = memory.Tick(s, book, now, config, s.Paused || s.InvalidContext, dry, authority, useBusDisk, hasBusDisk ? diskGen : 0, hasBusDisk ? diskQpc : 0, avgDiskQueue,
-                jobs.ActiveLeases, jobs.Journal, jobs.HealedInstances, sessionExempt, audit);
-            if (needMemDrain) jobs.Drain();
+            memory.Prepare(s, book, now, config, dry, authority, useBusDisk, hasBusDisk ? diskGen : 0,
+                hasBusDisk ? diskQpc : 0, avgDiskQueue, jobs, sessionExempt, audit,
+                rules.YieldRequested || config.Thermal && heat.Fresh && heat.Grade > 0);
 
             // Prune exited processes from HealedInstances ledger only when holding live Active authority.
             if (authority == AuthorityState.Active && book.Ready && jobs.HealedInstances.Count > 0)
@@ -404,6 +433,10 @@ internal sealed class BrainEngine : IDisposable
                 config.Thermal && heat.Fresh ? heat.Stage : ThermalStage.Normal,
                 fgEpoch, fgSwapChain, fgBirth, sessionExempt, rules.YieldRequested, presenter);
 
+            memory.Finish(s, book, now, config, jobs, sessionExempt, audit);
+            // Only a console gets named process aggregates. The machine-wide
+            // counters are acquired separately, off this sampling thread.
+            s.Charges = s.Locked ? null : s.Charges?.With(null, memory.Describe(now));
             s.HealedCount = guardian.HealedCount;
             var live = jobs.Live;
             s.Leases = live.Active;
@@ -422,8 +455,7 @@ internal sealed class BrainEngine : IDisposable
             s.SprtLambda = jobs.Sprt.LogLambda;
             jobs.Learning.Track(s, jobs.ActiveLeases, book, fgEpoch, fgBirth, now, !dry);
             jobs.Learning.Describe(s, now, dry, blocked || shadow, jobs.State);
-            if (s.Commit >= 80 && !double.IsFinite(s.Forecast) && double.IsFinite(memory.Kalman.ForecastTo95Sec))
-                s.Forecast = memory.Kalman.ForecastTo95Sec;
+            jobs.DescribeCompetition(s, now, blocked || shadow);
 
             Report(s, config, dry, shadow, blocked, request);
             // Mirror live status fields into cached so FastTick publishes a complete Plane4Brain snapshot.
@@ -448,6 +480,7 @@ internal sealed class BrainEngine : IDisposable
             jobs.Release("编排发生异常，撤销调度");
             s.Leases = jobs.Count;
             s.BrainStatus = "编排保护";
+            HybridJobScheduler.Competition(s, "guarded", "调度已停止，正在核对恢复状态");
             s.BrainAlert = 2;
             s.BrainDetail = "停止调度并核验恢复 · " + ex.GetType().Name;
             if (oldState != s.BrainDetail)
@@ -557,7 +590,18 @@ internal sealed class BrainEngine : IDisposable
             detail += s.GovernorActive ? $" · 限速 {s.GovernorRatePct}%" : " · 未限速";
             if (rule.Length > 0) detail += " · 规则 " + rule;
         }
-        s.BrainDetail = detail;
+        if (pressure && s.BrainAlert == 1 && !shadow && !blocked && !rules.AlertRequested && !jobs.Warning &&
+            !power.Warning && !audit.Failed && !jobs.Learning.SaveFailed && !jobs.Learning.Invalid && book.Ready)
+        {
+            s.BrainStatus = s.Commit >= 95 ? "提交量已达 95%" : "内存复查中";
+            s.BrainDetail = !double.IsFinite(s.Commit) ? "提交量读数中断，等待下一次采样。" :
+                s.Commit >= 95 ? $"已提交 {s.Commit:0.0}%，请先保存工作。" :
+                s.GrowthTop.StartsWith("非分页池", StringComparison.Ordinal) ? s.GrowthTop :
+                MemoryShield.Concern(s.Commit,s.Forecast) ? MemoryShield.Describe(s.Commit,s.Forecast) :
+                memoryEpisode.Reached ? "提交量回落到 94% 及以下且增长信号消失后，继续观察 20 秒。" :
+                "增长信号消失，连续 20 秒没有再出现就结束复查。";
+        }
+        else s.BrainDetail = detail;
     }
 
     public void Dispose()

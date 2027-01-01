@@ -3,14 +3,114 @@ using System;
 
 namespace Pulse;
 
+internal readonly struct RuleReading
+{
+    internal readonly string Scene;
+    internal readonly long Now, CpuStamp, ProcessScanStamp, FrameTime;
+    internal readonly bool Inhibited, Eligible, Skipped;
+    internal readonly (ulong Epoch, ulong Chain, int Owner, int Presenter) Source;
+    readonly double temp, cpu, work, dpc, commit, pool, forecast, phi, low, p50, p95, p99;
+    internal RuleReading(Sample s)
+    {
+        Scene=s.Scene;
+        Now=s.RuleTime;
+        FrameTime=s.RuleFrameTime;
+        Source=(s.FrameEpoch,s.FrameChain,s.ForegroundPid,s.PresentPid);
+        Inhibited=(s.RuleFlags & 2)!=0;
+        Skipped=(s.RuleFlags & 32)!=0;
+        Eligible=(s.RuleFlags & 1)!=0 && !s.Locked && s.Scene!="Idle";
+        bool measured=(s.RuleFlags & 8)!=0;
+        CpuStamp=s.CpuStamp;
+        ProcessScanStamp=s.ProcessScanStamp;
+        temp=(s.RuleFlags & 4)!=0 ? s.CpuTemp : double.NaN;
+        cpu=s.Cpu;
+        work=s.ProcessScanStamp>0 && Now-s.ProcessScanStamp is >=0 and <=3500 ? s.WorkerCores : double.NaN;
+        dpc=s.Dpc; commit=s.Commit; pool=s.Pool; forecast=s.Forecast;
+        low=(s.RuleFlags & 16)!=0 ? s.Low : double.NaN;
+        phi=measured ? s.PhiStutter : double.NaN;
+        p50=measured ? s.P50 : double.NaN;
+        p95=measured ? s.P95 : double.NaN;
+        p99=measured ? s.P99 : double.NaN;
+    }
+    internal double Get(string metric) => metric switch
+    {
+        "cpuTemp"=>temp, "cpu"=>cpu, "workerCores"=>work, "dpc"=>dpc, "commit"=>commit,
+        "pool"=>pool, "forecast"=>forecast, "phiStutter"=>phi, "low"=>low, "p50"=>p50,
+        "p95"=>p95, "p99"=>p99, _=>double.NaN
+    };
+}
+
 internal sealed class RuleBook
 {
-    private sealed class Timer
+    // Used by the real controller and the read-only simulator. This transition
+    // has no access to the process graph, audit trail, or Windows operations.
+    internal sealed class Timer
     {
         internal BrainRule? Rule;
         internal long Hit = -1, Safe = -1, Last = -1;
+        long stamp = -1;
+        (ulong Epoch, ulong Chain, int Owner, int Presenter) source;
         internal bool Active, Simulation;
-        internal void Reset() { Hit = Safe = Last = -1; Active = false; }
+        internal void Reset() { Hit = Safe = Last = stamp = -1; Active = false; source = default; }
+
+        internal string? Advance(BrainRule rule, bool simulate, in RuleReading sample, out bool usable, out bool opened)
+        {
+            string? ended = null;
+            void End(string reason)
+            {
+                if (Active) ended = reason;
+                Reset();
+            }
+            usable = opened = false;
+            if (Rule != null && (!Same(Rule, rule) || simulate != Simulation))
+                End("配置或执行模式变化，重新计时");
+            Rule = rule;
+            Simulation = simulate;
+            if (!rule.Enabled || !sample.Eligible || rule.Scene != "Any" && sample.Scene != rule.Scene)
+            {
+                End("已停用或离开适用场景");
+                return ended;
+            }
+            bool frame = rule.Metric is "low" or "phiStutter" or "p50" or "p95" or "p99";
+            long now = sample.Now;
+            double v = sample.Get(rule.Metric);
+            if (!(v >= 0) || !double.IsFinite(v) ||
+                frame && (sample.Source.Epoch == 0 || sample.Source.Chain == 0 || sample.Source.Owner <= 0 || sample.Source.Presenter <= 0 || sample.FrameTime <= 0))
+            {
+                End("未取得可信读数");
+                return ended;
+            }
+            if (Last >= 0 && (sample.Skipped || now - Last > 3500 || now < Last)) End("样本中断，重新计时");
+            if (frame && Last >= 0 && source != sample.Source) End("前台或帧来源已切换，重新计时");
+            long distinct = frame ? sample.FrameTime : rule.Metric switch
+            {
+                "cpuTemp" => sample.CpuStamp, "workerCores" => sample.ProcessScanStamp, _ => now
+            };
+            // Cached or replayed samples must not complete a hit/release timer.
+            if (Last >= 0 && distinct == stamp) return ended;
+            if (Last >= 0 && distinct < stamp) End("采样时序变化，重新计时");
+            Last = now;
+            stamp = distinct;
+            source = sample.Source;
+            usable = true;
+            bool low = Low(rule.Metric);
+            bool hit = low ? v <= rule.Threshold : v >= rule.Threshold;
+            bool safe = low ? v >= rule.Release : v <= rule.Release;
+            if (!Active)
+            {
+                if (!hit) { Hit = -1; return ended; }
+                if (Hit < 0) Hit = now;
+                if (now - Hit < rule.Seconds * 1000L) return ended;
+                Active = opened = true;
+            }
+            if (!safe) Safe = -1;
+            else
+            {
+                if (Safe < 0) Safe = now;
+                if (now - Safe >= rule.ReleaseSeconds * 1000L) End("达到回退条件及持续时间");
+            }
+            return ended;
+        }
     }
 
     private readonly Timer[] timers = new Timer[12];
@@ -70,66 +170,47 @@ internal sealed class RuleBook
 
     private static bool Low(string metric) => metric is "low" or "forecast";
 
-    private static double Read(Sample s, string metric) => metric switch
+    internal static void Capture(Sample s, long now, bool inhibited, long utc)
     {
-        "cpuTemp" => ThermalPolicy.ValidPackage(s, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()) ? s.CpuTemp : double.NaN,
-        "cpu" => s.Cpu,
-        "workerCores" => s.WorkerCores,
-        "dpc" => s.Dpc,
-        "commit" => s.Commit,
-        "pool" => s.Pool,
-        "forecast" => s.Forecast,
-        "phiStutter" => LearningWindow.HasTiming(s) ? s.PhiStutter : double.NaN,
-        "low" => s.ComparableFrames ? s.Low : double.NaN,
-        "p50" => LearningWindow.HasTiming(s) ? s.P50 : double.NaN,
-        "p95" => LearningWindow.HasTiming(s) ? s.P95 : double.NaN,
-        "p99" => LearningWindow.HasTiming(s) ? s.P99 : double.NaN,
-        _ => double.NaN
-    };
+        s.RuleTime = now;
+        s.RuleFrameTime = s.FrameSampleQpc;
+        s.RuleFlags = (byte)(1 | (inhibited ? 2 : 0) | (ThermalPolicy.ValidPackage(s,utc) ? 4 : 0)
+            | (LearningWindow.HasTiming(s) ? 8 : 0) | (s.ComparableFrames ? 16 : 0));
+    }
 
     private static bool Same(BrainRule a, BrainRule b) => a.Id == b.Id && a.Scene == b.Scene && a.Metric == b.Metric
         && a.Threshold == b.Threshold && a.Seconds == b.Seconds && a.Release == b.Release && a.ReleaseSeconds == b.ReleaseSeconds
         && a.Enabled == b.Enabled && a.DryRun == b.DryRun && a.Action == b.Action;
-
-    private void Stop(Timer timer, string reason)
-    {
-        if (timer.Active && timer.Rule != null)
-            audit.Add("USER_" + timer.Rule.Id, "规则解除", reason, timer.Simulation, ["撤销该规则请求，其他命中条件独立保留"]);
-        timer.Reset();
-    }
 
     internal void Step(Sample s, BrainConfig config, long now, bool inhibited)
     {
         YieldRequested = CoolRequested = AlertRequested = false;
         Matched = 0;
         Reason = "";
+        Capture(s, now, inhibited, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+        var reading = new RuleReading(s);
         for (int i = 0; i < timers.Length; i++)
         {
             var timer = timers[i];
-            if (i >= config.Rules.Length) { Stop(timer, "规则已移除"); timer.Rule = null; continue; }
-            var r = config.Rules[i];
-            bool sim = config.DryRun || r.DryRun || inhibited;
-            if (timer.Rule != null && (!Same(timer.Rule, r) || sim != timer.Simulation)) Stop(timer, "配置或执行模式变化，重新计时");
-            timer.Rule = r;
-            timer.Simulation = sim;
-            if (!r.Enabled || s.Locked || s.Scene == "Idle" || r.Scene != "Any" && s.Scene != r.Scene)
+            var old = timer.Rule;
+            bool previousMode = timer.Simulation;
+            if (i >= config.Rules.Length)
             {
-                Stop(timer, "已停用或离开适用场景");
+                if (timer.Active && old != null)
+                    audit.Add("USER_" + old.Id, "规则解除", "规则已移除", previousMode, ["其余规则仍单独判断"]);
+                if (old != null) { timer.Reset(); timer.Rule = null; }
                 continue;
             }
-            double v = Read(s, r.Metric);
-            if (!double.IsFinite(v) || v < 0) { Stop(timer, "未取得可信读数"); continue; }
-            if (timer.Last >= 0 && (now - timer.Last > 3500 || now < timer.Last)) Stop(timer, "样本中断，重新计时");
-            timer.Last = now;
-            bool low = Low(r.Metric);
-            bool hit = low ? v <= r.Threshold : v >= r.Threshold;
-            bool safe = low ? v >= r.Release : v <= r.Release;
-            if (!timer.Active)
+            var r = config.Rules[i];
+            bool sim = config.DryRun || r.DryRun || inhibited;
+            var ended = timer.Advance(r, sim, reading, out _, out bool opened);
+            if (ended != null && old != null)
+                audit.Add("USER_" + old.Id, "规则解除", ended, previousMode, ["其余规则仍单独判断"]);
+            if (!timer.Active) continue;
+            if (opened)
             {
-                if (!hit) { timer.Hit = -1; continue; }
-                if (timer.Hit < 0) timer.Hit = now;
-                if (now - timer.Hit < r.Seconds * 1000L) continue;
-                timer.Active = true;
+                double v = reading.Get(r.Metric);
+                bool low = Low(r.Metric);
                 string request = r.Action switch
                 {
                     "yield" => "申请后台让路",
@@ -143,15 +224,9 @@ internal sealed class RuleBook
                     _ => "已触发本地提醒"
                 };
                 audit.Add("USER_" + r.Id, request, detail, sim,
-                    [s.SceneName, $"{r.Metric} = {v:0.##} {(low ? "≤" : "≥")} {r.Threshold:0.##}，持续 {r.Seconds} 秒",
-                    $"回退条件 {(low ? "≥" : "≤")} {r.Release:0.##}，持续 {r.ReleaseSeconds} 秒"], before: BrainAudit.Point(s));
+                    [s.SceneName, $"{r.Metric} = {v:G8} {(low ? "≤" : "≥")} {r.Threshold:R}，持续 {r.Seconds} 秒",
+                    $"回退条件 {(low ? "≥" : "≤")} {r.Release:R}，持续 {r.ReleaseSeconds} 秒"], before: BrainAudit.Point(s));
             }
-            if (safe)
-            {
-                if (timer.Safe < 0) timer.Safe = now;
-                if (now - timer.Safe >= r.ReleaseSeconds * 1000L) { Stop(timer, "达到回退条件及持续时间"); continue; }
-            }
-            else timer.Safe = -1;
             Matched++;
             if (Reason.Length == 0) Reason = r.Id;
             if (sim) continue;

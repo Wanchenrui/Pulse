@@ -59,23 +59,64 @@ static unsafe partial class Shell
                 SizeFrame(f,scale);
                 f.HorizonMode=2;
                 Write("bar");
-                f=new BarFrame {Theme=key, Width=520, Height=360, HorizonMode=3, Drawer=new HudBladeFrame {
+                var d = new HudBladeFrame {
                     Tab=HudBlade.Cpu,Cpu="42%",PCore="48%",ECore="32%",Temperature="67 °C",Power="65 W",
-                    Frequency="5.3 GHz",CoreCount=28
-                }};
+                    Frequency="5.3 GHz",CoreCount=28,Clock="14:08:25",TemperatureSource="温度　Intel DTS · PawnIO",
+                    FeedbackKey="Ctrl+Alt+B", CanProtect=true, Target="最近调整    compiler.exe",
+                    Metric="物理内存", Unit="%", Stage="自动调度    观察中", FeedbackCount="反馈 1 次",
+                    Progress="样本段　自然观测 3127　轻度让路 8　移至能效核 2",
+                    Intent="等待同一批任务下的第二段独立慢帧    2.4 / 5 秒",
+                    Action="未调整后台进程", Outcome="本轮没有可比较的结果", Thermal="封装 67°C    判断 G0    Intel DTS · PawnIO",
+                    Fps="237", P99="6.3", Low="1% Low    189 FPS", Source="前台应用   DXGI"
+                };
+                f=new BarFrame {Theme=key, Width=HudGeometry.PanelWidth, Height=HudGeometry.PanelHeight, HorizonMode=3, Drawer=d};
                 for(int i=0;i<28;i++)
                 {
-                    f.Drawer.CoreLoads[i]=(i*13+3)%100;
-                    f.Drawer.CoreEfficiency[i]=i<16?(byte)1:(byte)0;
+                    d.CoreLoads[i]=(i*13+3)%100;
+                    d.CoreEfficiency[i]=i<16?(byte)1:(byte)0;
                 }
+                d.CoreLoads[21]=float.NaN; d.Parked[15]=1;
                 SizeFrame(f,scale);
                 Write("drawer");
+                d.Core=9; d.Pinned=true; Write("processor");
+                d.Core=-1; d.Pinned=false;
+                d.CoreCount=32; Array.Fill(d.CoreEfficiency, (byte)1);
+                d.CoreLoads[27]=99; Write("uniform32");
+                d.CoreCount=64;
+                for(int i=32;i<64;i++)
+                {
+                    d.CoreEfficiency[i]=0;
+                    d.CoreLoads[i]=(i*7+11)%96;
+                }
+                d.CoreLoads[63]=100; Write("hybrid64");
+                long end=new DateTimeOffset(new DateTime(2026,12,20,14,8,25,DateTimeKind.Local)).ToUnixTimeMilliseconds();
+                for (int i=0;i<ScopeLayout.Points;i++)
+                {
+                    bool gap=i is 13 or 14;
+                    d.Times[i]=gap?0:end-(ScopeLayout.Points-1-i)*1000L;
+                    d.History[i]=gap?float.NaN:50+MathF.Sin(i*.31f)*8+i*.3f;
+                    d.FpsHistory[i]=gap?float.NaN:i==41?96:235+MathF.Sin(i*.48f)*3;
+                    d.P99History[i]=gap?float.NaN:i==41?26:6.3f+MathF.Sin(i*.57f)*.9f;
+                    d.LowHistory[i]=gap?float.NaN:i==41?47.3f:189;
+                }
+                d.Tab=HudBlade.Metric; d.CanInspect=d.Held=true; d.Cursor=41;
+                Write("metric");
+                d.Tab=HudBlade.Pacing;
+                Write("frame");
+                d.Cursor=14;
+                Write("gap");
+                d.ResetInspection(); d.Tab=HudBlade.Brain;
+                Write("scheduler");
+                d.AlertLevel=3; d.Warning="内存告急"; d.WarningDetail="可提交 450 MiB，请先保存工作";
+                d.CanProtect=false; d.FeedbackKey="Ctrl+Alt+Shift+B";
+                Write("warning");
             }
             process.Refresh();
             Console.WriteLine($"CPU={cpu} ws={process.WorkingSet64/1048576d:F2} private={process.PrivateMemorySize64/1048576d:F2} threads={process.Threads.Count}");
         }
         Console.WriteLine($"appearance pairs={pairs} worst mean={maxMean:F3}/255 worst fraction over 32={maxLarge:F6}");
-        Check(pairs==48,"four views, four DPI settings and three themes match across both vector surfaces");
+        Check(pairs==144,"twelve views, four DPI settings and three themes match across both vector surfaces");
+        ReadoutPictures();
         return 0;
     }
 }

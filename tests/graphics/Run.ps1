@@ -66,6 +66,7 @@ function Invoke-PulseProbe([string]$Kind,[string]$Selector){
         $sources=@("$PulseRoot\src\Graphics","$PulseRoot\themes","$PSScriptRoot\$Kind")
         if($Kind -eq 'shell'){
             $sources+=@("$PulseRoot\src\Hud","$PulseRoot\src\Shell.cs","$PulseRoot\src\Interaction.cs","$PulseRoot\src\Native.cs")
+            $sources+=@("$PulseRoot\src\Catalog.cs","$PulseRoot\src\Model.cs")
         }
         foreach($file in (Get-ChildItem -LiteralPath $sources -File | Sort-Object Name)){
             $lines+="$($file.Name) SHA256: $((Get-FileHash -Algorithm SHA256 -LiteralPath $file.FullName).Hash)"
@@ -96,6 +97,12 @@ try{
         if(!$Jit){
             $vc=(Get-ChildItem -LiteralPath "$ToolRoot\vc\Contents\VC\Tools\MSVC" -Directory | Sort-Object Name -Descending | Select-Object -First 1).FullName
             $env:PATH="$env:DOTNET_ROOT;$vc\bin\Hostx64\x64;$env:PATH"
+            # cmd.exe ignores inherited PATH values over its length limit.
+            # The portable native toolchain only needs its own directories
+            # and Windows. The outer finally restores the caller's PATH.
+            if($env:PATH.Length -gt 8191){
+                $env:PATH="$env:DOTNET_ROOT;$vc\bin\Hostx64\x64;$env:SystemRoot\System32;$env:SystemRoot"
+            }
             $env:LIB="$vc\lib\x64;$ToolRoot\winlib\c\um\x64;$ToolRoot\winlib\c\ucrt\x64"
             $extra+='-p:IlcUseEnvironmentalTools=true'
         }

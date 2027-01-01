@@ -55,8 +55,36 @@ internal static class GraphicsChecks
               "graphics / actions require matching press and release on unprotected screen");
         check(HudBlade.Hit(176,322,false) < 0 && HudBlade.Hit(176,322,true) == HudBlade.Protect &&
               HudBlade.Hit(23,321,true) == HudBlade.Feedback, "graphics / feedback target and disabled exemption");
-        check(float.IsNaN(HudGeometry.Interpolate(1,float.NaN,2,3,.5f)) &&
-              HudGeometry.Interpolate(99,1,2,99,.5f) is >=1 and <=2, "graphics / curves preserve gaps and cannot overshoot");
+        var probe = new HudBladeFrame { Tab=HudBlade.Metric, CanInspect=true, Held=true };
+        probe.History[1]=0; probe.History[2]=99; probe.History[3]=float.NaN;
+        probe.History[4]=25; probe.History[5]=25;
+        probe.Times[1]=1000; probe.Times[3]=3000; probe.Times[4]=4000; probe.Times[5]=5000;
+        check(ScopeLayout.Range(probe, probe.History) == (1,5,3) &&
+              ScopeLayout.Hit(probe, 100, 215) == HudBlade.Minimum &&
+              ScopeLayout.JumpIndex(probe,HudBlade.Maximum)==5, "graphics / frozen extrema skip missing times and prefer latest ties");
+        probe.CoreCount=4; probe.CoreLoads[0]=float.NaN; probe.CoreLoads[1]=100; probe.Parked[1]=1;
+        probe.CoreLoads[2]=83; probe.CoreLoads[3]=72;
+        check(ScopeLayout.BusiestCore(probe)==2,"graphics / busiest processor ignores missing and parked cores");
+        probe.Parked[2]=1; probe.CoreLoads[3]=0;
+        check(ScopeLayout.BusiestCore(probe)<0,"graphics / idle cores are not labelled busy");
+        // Check the actual ink in the centre of a 68 DIP plot. A missing
+        // interval must be blank, even if it has valid samples either side.
+        var graph=frame.Slots[1];
+        graph.Label="";
+        graph.History=[float.NaN,float.NaN,float.NaN,float.NaN,float.NaN];
+        bar.Draw(frame);
+        ulong empty=bar.CheckPixels(189,195), blank=bar.CheckPixels(157,226);
+        graph.History=[25,40,float.NaN,90,75];
+        bar.Draw(frame);
+        bool gap=bar.CheckPixels(189,195)==empty && bar.CheckPixels(157,226)!=blank;
+        graph.History[2]=55;
+        bar.Draw(frame);
+        bool joined=bar.CheckPixels(189,195)!=empty;
+        graph.History=[float.NaN,float.NaN,55,float.NaN,float.NaN];
+        bar.Draw(frame);
+        check(gap && joined && bar.CheckPixels(189,195)!=empty,"graphics / missing interval and isolated sample preserve ink boundaries");
+        graph.Label="CPU";
+        graph.History=[23,15,float.NaN,18,70,42];
         long baked = bar.MaterialBuilds;
         bar.Draw(frame);
         check(bar.MaterialBuilds == baked, "graphics / static material reused");

@@ -325,7 +325,13 @@ internal sealed unsafe class HwInfoCollector
                     if(kind==Kind.CpuThrottle) {flagCount++;throttle=Flag(value); continue;}
                     tempCount++;
                 }
-                if(kind==Kind.GpuThrottle){ s.GpuThrottled=Flag(value)==1; continue; }
+                if(kind==Kind.GpuThrottle)
+                {
+                    int flag=Flag(value);
+                    s.GpuThrottleObserved=flag>=0;
+                    s.GpuThrottled=flag==1;
+                    continue;
+                }
                 ReadOnlySpan<char> display=batch?BatchValue(slot+3,data,bytes).Trim():shown[..Get(key,"Value",n,shown)].Trim();
                 if(kind==Kind.Fan && display.EndsWith(" RPM",CI)) kind=Kind.Rpm;
                 if (!MatchesUnit(kind,display) || !double.TryParse(value,NumberStyles.Float,CultureInfo.InvariantCulture,out double d) || !double.IsFinite(d)) continue;
@@ -360,7 +366,7 @@ internal sealed unsafe class HwInfoCollector
             {
                 s.Gpu = s.GpuPower = s.GpuTemp = s.GpuMHz = s.MemMHz = s.VramTemp = s.VramUsed =
                     s.VramTotal = s.Fan = s.FanRpm = s.CpuPower = double.NaN;
-                s.GpuThrottled=false;
+                s.GpuThrottleObserved=s.GpuThrottled=false;
             }
             if(double.IsFinite(s.CpuTemp))
             {

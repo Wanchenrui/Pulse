@@ -14,9 +14,14 @@ namespace Pulse;
 internal sealed class PulseSnapshot
 {
     public Sample Value;
+    public ChargeView Charges;
     public bool Elevated;
     public long Tick,Elapsed,TotalCpu;
     public ulong Epoch,Chain,MediaChain;
+    public long RuleTime,RuleFrameTime;
+    public byte RuleFlags;
+    public bool AudioGlitch,FrameTimingExpired;
+    public FrameEvidence FrameQuality;
     public long[] Hidden=[];
     public string Warning="";
 }
@@ -39,6 +44,15 @@ internal sealed class DesktopLink:IDisposable
     const int MaxLength=DesktopPacket.MaxLength;
     [DllImport("kernel32.dll")] static extern bool GetNamedPipeServerProcessId(SafePipeHandle handle,out int pid);
     [DllImport("kernel32.dll")] static extern bool GetNamedPipeClientProcessId(SafePipeHandle handle,out int pid);
+    // Preserve the exact values used by rule comparisons in the local HUD
+    // ring. Studio display and ordinary diagnostic JSON retain compact rounding.
+    static readonly Lazy<Json> exact = new(() =>
+    {
+        var options = new JsonSerializerOptions(Json.Default.Options);
+        options.Converters.Insert(0, new Numbers { Exact=true });
+        return new Json(options);
+    });
+    internal static Json PacketJson => exact.Value;
     readonly PipeStream pipe;
     readonly bool producer;
     internal readonly SharedTelemetry Shared;
@@ -154,12 +168,15 @@ internal sealed class DesktopLink:IDisposable
     async ValueTask WriteSample()
     {
         var s=App.Latest;
-        long tick=App.TickCount;
-        if(s==null||s.Time==0||tick==lastTick)return;
+        if(s==null||s.Time==0)return;
+        long tick=s.PublisherTick;
+        if(tick<=lastTick)return;
         lastTick=tick;
-        var packet=new PulseSnapshot{Value=s,Elevated=App.DaemonElevated,Tick=tick,Elapsed=App.TickMs,TotalCpu=App.TotalCpu,
+        var packet=new PulseSnapshot{Value=s,Charges=s.Charges,Elevated=App.DaemonElevated,Tick=tick,Elapsed=App.TickMs,TotalCpu=App.TotalCpu,
+            RuleTime=s.RuleTime,RuleFrameTime=s.RuleFrameTime,RuleFlags=s.RuleFlags,AudioGlitch=s.AudioGlitch,FrameQuality=s.Evidence,
+            FrameTimingExpired=s.FrameTimingExpired,
             Epoch=s.FrameEpoch,Chain=s.FrameChain,MediaChain=s.MediaChain,Warning=App.Storage.Paused?App.Storage.Notice:App.ErrorText,Hidden=Array.ConvertAll(s.ProtectedMonitors,x=>(long)x)};
-        outgoing.Encode(packet,Json.Default.PulseSnapshot);
+        outgoing.Encode(packet,PacketJson.PulseSnapshot);
         if(Shared.TrySnapshot(outgoing.Body))await Packet(Kind.Frame).ConfigureAwait(false);
         else await SendEncoded(Kind.Activity).ConfigureAwait(false);
         if(!ReferenceEquals(sentEvents,App.Events))
@@ -247,6 +264,9 @@ internal sealed class DesktopLink:IDisposable
         if(packet?.Value==null||packet.Tick<=App.TickCount)return;
         Elevated=packet.Elevated;
         var s=packet.Value;
+        s.Charges=packet.Charges;
+        s.RuleTime=packet.RuleTime;s.RuleFrameTime=packet.RuleFrameTime;s.RuleFlags=packet.RuleFlags;
+        s.AudioGlitch=packet.AudioGlitch;s.Evidence=packet.FrameQuality;s.FrameTimingExpired=packet.FrameTimingExpired;
         s.FrameEpoch=packet.Epoch;s.FrameChain=packet.Chain;s.MediaChain=packet.MediaChain;
         s.ProtectedMonitors=Array.ConvertAll(packet.Hidden,x=>(nint)x);
         CopyFocus();
@@ -256,9 +276,13 @@ internal sealed class DesktopLink:IDisposable
         App.PeerWarning=packet.Warning??"";
         lock(App.Gate)
         {
-            App.Board.Push(s);App.LastGame.Push(s,App.Config.Logging);
+            // A shared snapshot can replace an unread tick. A rule cannot
+            // assume the skipped value satisfied its hold condition.
+            if(App.TickCount>0&&packet.Tick!=App.TickCount+1)s.RuleFlags|=32;
+            Studio.Remember(s);App.Board.Push(s);App.LastGame.Push(s,App.Config.Logging);
             App.TickMs=packet.Elapsed;App.TickCount=packet.Tick;App.TotalCpu=packet.TotalCpu;App.Latest=s;
         }
+        IdleHeap.Observe(s, hud:true);
         Shell.Notify();
     }
     void ReceiveUi(Kind type,ReadOnlySpan<byte> payload)

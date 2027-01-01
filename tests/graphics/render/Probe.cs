@@ -33,10 +33,11 @@ internal static class RenderProbe
             for(int i=0;i<h.Length;i++)
                 h[i]=(float)Math.Clamp(pct+Math.Sin(i*.54+index)*14+Math.Sin(i*1.73)*12+(i==33?45:0),0,100);
             h[^1]=pct;
-            slots.Add(new(){X=pos,Width=w,Style=style,Label=label,Value=value,Unit=unit,Sub=sub,Percent=pct,History=h});
+            slots.Add(new(){X=pos,Width=w,Style=style,Label=label,Value=value,Unit=unit,Sub=sub,Percent=pct,History=h,
+                Channel=index is 3 or 4 ? (byte)2 : (byte)1,IsGuard=index==0});
             pos+=w;
         }
-        Add(154,"badge","日常办公","模拟观察","","G0",0);
+        Add(154,"badge","日常办公","仅模拟","","G0",0);
         Add(135,"stack","前台应用","237","FPS","1% 189 · 240 Hz",96);
         Add(135,"spark","CPU 67°C","33","%","P 27  E 41",33);
         Add(135,"spark","GPU 75°C","82","%","216 W",82);
@@ -275,9 +276,10 @@ internal static class RenderProbe
             Details=["NVIDIA · 75°C · 216 W", "显存 7.6 / 12 GiB · 结温 64°C", "视频解码 12% · 视频编码 0%"],
             Cpu="33%", Temperature="67°C", Power="87 W", Frequency="5.6 GHz", CoreCount=28, PCore="35%", ECore="30%",
             Fps="59.9", Low="1% Low   54.1 FPS", P99="19.3", Source="前台应用 · DXGI",
-            Stage="观察中", Progress="已学习 6 次 · 反馈 1 次",
-            Intent="视频播放中，前台帧间隔稳定。", Action="保留后台任务的运行速度。", Outcome="暂无可比较的干预结果。",
-            Target="最近目标   compiler.exe", CanProtect=true, FeedbackKey="Ctrl+Alt+B"
+            Stage="自动调度    观察中", Progress="样本段　自然观测 286　轻度让路 1　移至能效核 0", FeedbackCount="反馈 0 次",
+            Intent="后台计算合计不到 0.8 核", Action="未调整后台进程", Outcome="本轮没有可比较的结果",
+            Thermal="缺少可信的封装温度，温控只读", Clock="14:08:25", CanInspect=true,
+            Target="最近调整    compiler.exe", CanProtect=true, FeedbackKey="Ctrl+Alt+B"
         };
         for(int i=0;i<28;i++)
         {
@@ -290,6 +292,8 @@ internal static class RenderProbe
             drawer.FpsHistory[i]=i==12?float.NaN:i==41?26f:59.9f+MathF.Sin(i*.7f)*2;
             drawer.P99History[i]=i==12?float.NaN:i==41?42f:19.3f+MathF.Sin(i*.82f)*2;
             drawer.History[i]=i==9?float.NaN:MathF.Sin(i*.48f)*.8f+i/18f+4;
+            drawer.LowHistory[i]=i==12?float.NaN:i==41?13.4f:54.1f;
+            drawer.Times[i]=new DateTimeOffset(2026,12,20,14,8,25,TimeZoneInfo.Local.GetUtcOffset(new DateTime(2026,12,20))).ToUnixTimeMilliseconds()-(59-i)*1000L;
         }
         foreach(string key in Themes)
         foreach(float scale in new[]{1f,1.25f,1.5f,2f})
@@ -314,10 +318,101 @@ internal static class RenderProbe
                 {
                     using var destination=File.Create($"{(painter==lite?"lite":"gpu")}-{key}-{scale*100:0}-{(pill?"pill":"tab"+tab)}.bmp");
                     Export(painter,destination);
+                    if(!pill && scale==1.25f)
+                    {
+                        drawer.Core=9;
+                        drawer.Cursor=41;
+                        drawer.Held=tab is 0 or 2;
+                        if(tab==3)drawer.Hover=HudBlade.Feedback;
+                        painter.Draw(f);
+                        using var probe=File.Create($"{(painter==lite?"lite":"gpu")}-{key}-125-probe{tab}.bmp");
+                        Export(painter,probe);
+                        if(tab==3)
+                        {
+                            drawer.Pressed=HudBlade.Feedback;
+                            painter.Draw(f);
+                            using var down=File.Create($"{(painter==lite?"lite":"gpu")}-{key}-125-pressed.bmp");
+                            Export(painter,down);
+                        }
+                        drawer.Cursor=drawer.Core=drawer.Hover=drawer.Pressed=-1;
+                        drawer.Held=false;
+                    }
                 }
             }
         }
         Console.WriteLine("PASS pill, four native drawer tabs, three themes, four DPI levels, both graphics tiers");
+        using var bitmap = new BitmapPainter(0);
+        foreach (WidgetPainter painter in new WidgetPainter[]{lite, gpu, bitmap})
+            SweepDrawer(painter, drawer);
+        ProbeJumps(drawer);
+    }
+
+    // Exercise the formatting path too. Comparing two static frames would
+    // miss allocations during probing, changing core readings and clock text.
+    static void SweepDrawer(WidgetPainter painter, HudBladeFrame drawer)
+    {
+        var f = new BarFrame { Width=650, Height=450, DpiScale=1.25f, HorizonMode=3, Drawer=drawer };
+        string tier = painter is LiteRenderer ? "lite" : painter is BitmapPainter ? "bitmap" : "gpu";
+        for (int tab = 0; tab < 4; tab++)
+        {
+            drawer.Tab = tab;
+            drawer.Held = tab is HudBlade.Metric or HudBlade.Pacing;
+            void Draw(int i)
+            {
+                drawer.Cursor = drawer.Held ? i : -1;
+                drawer.Core = tab == HudBlade.Cpu && i % 5 != 0 ? i % drawer.CoreCount : -1;
+                drawer.Hover = tab == HudBlade.Brain && i % 2 != 0 ? HudBlade.Feedback : -1;
+                painter.Draw(f);
+            }
+            Draw(0); Draw(1); Draw(12);
+            long start = Stopwatch.GetTimestamp(), before = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < ScopeLayout.Points; i++) Draw(i);
+            long bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+            double elapsed = Stopwatch.GetElapsedTime(start).TotalMilliseconds / ScopeLayout.Points;
+            Console.WriteLine($"drawer={tier} tab={tab} count={ScopeLayout.Points} mean={elapsed:F4}ms threadAllocated={bytes}");
+            if (!RuntimeFeature.IsDynamicCodeSupported) Check(bytes == 0, "AOT drawer sweep without managed allocations");
+        }
+    }
+
+    static void ProbeJumps(HudBladeFrame f)
+    {
+        f.Tab=HudBlade.Pacing; f.CanInspect=true; f.Held=false; f.Notice="";
+        Array.Fill(f.P99History, float.NaN);
+        Check(ScopeLayout.Hit(f, 400, 282) < 0, "missing P99 has no clickable jump");
+        f.P99History[41] = 42; f.P99History[22] = 500; f.Times[22] = 0;
+        Check(ScopeLayout.JumpIndex(f, HudBlade.Peak) == 41 && ScopeLayout.Hit(f,400,282) == HudBlade.Peak,
+            "an untimed maximum is not selectable");
+        f.Notice="确认";
+        Check(ScopeLayout.Hit(f, 400, 282) < 0, "a note covering the jump prevents a click through it");
+        f.Notice=""; f.Offline=true;
+        Check(ScopeLayout.Hit(f, 400, 282) < 0 && ScopeLayout.Hit(f, 200, 88) < 0,
+            "an offline history cannot be inspected or jumped to");
+        ProbeCoreMap(f);
+    }
+
+    static void ProbeCoreMap(HudBladeFrame f)
+    {
+        Span<int> ids = stackalloc int[64];
+        f.Tab=HudBlade.Cpu; f.Offline=false; f.CanInspect=false;
+        foreach(int classes in new[]{1,2,3})
+        foreach(float scale in new[]{1f,1.25f,1.5f,2f})
+        for(int n=1;n<=64;n++)
+        {
+            f.CoreCount=n;
+            for (int i=0;i<n;i++) f.CoreEfficiency[i]=(byte)(i%classes);
+            int split=ScopeLayout.Group(f,ids);
+            if (Math.Min(n,classes) != 2 && split != n)
+                throw new InvalidOperationException("Ambiguous CPU classes were split");
+            for(int i=0;i<n;i++)
+            {
+                var box=ScopeLayout.Cell(i,split,n);
+                float x=HudGeometry.Px(box.X+box.W/2,scale)/scale;
+                float y=HudGeometry.Px(box.Y+box.H/2,scale)/scale;
+                if (ScopeLayout.CoreAt(f,x,y) != ids[i] || ScopeLayout.Hit(f,x,y) >= 0)
+                    throw new InvalidOperationException("Core and chart hit areas disagree");
+            }
+        }
+        Console.WriteLine("PASS all 1-64 processor maps, one to three efficiency classes and four DPI levels");
     }
 
     static int Main(string[] args)

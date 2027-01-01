@@ -16,6 +16,51 @@ internal readonly record struct FeedbackTarget(int Pid, long Birth, Guid Key, st
         Fresh(now) && Pid == pid && Birth == birth && Key == key;
 }
 
+// Short-lived, local to a single foreground episode. A neutral outcome is not a
+// blacklist, nor is a global average a reason to repeat it every few seconds.
+internal sealed class TrialDelays
+{
+    private readonly record struct Entry(Guid Key, ContextIdentity Foreground, DecisionContext Load,
+        LearningAction Action, long At, int Failures, long Until);
+    private readonly List<Entry> entries = new(8);
+
+    private int Match(Guid key, in ContextIdentity id, in DecisionContext load, LearningAction action, long now)
+    {
+        for (int i = entries.Count - 1; i >= 0; i--)
+        {
+            var item = entries[i];
+            if (now < item.At || now - item.At >= 600000) { entries.RemoveAt(i); continue; }
+            if (item.Key != key || item.Foreground != id || item.Action != action) continue;
+            var previous = item.Load;
+            if (Math.Abs(load.Performance - previous.Performance) <= .12 &&
+                Math.Abs(load.Gpu - previous.Gpu) <= .15 &&
+                Math.Abs(load.Competition - previous.Competition) <= .125 &&
+                Math.Abs(load.Stutter - previous.Stutter) <= .25) return i;
+        }
+        return -1;
+    }
+
+    internal bool Waiting(Guid key, in ContextIdentity id, in DecisionContext load, LearningAction action, long now)
+    {
+        int i = Match(key, id, load, action, now);
+        return i >= 0 && now < entries[i].Until;
+    }
+
+    internal int Record(Guid key, in ContextIdentity id, in DecisionContext load, LearningAction action, long now, bool improved)
+    {
+        int i = Match(key, id, load, action, now);
+        int failures = i >= 0 ? Math.Min(3, entries[i].Failures + 1) : 1;
+        if (i >= 0) entries.RemoveAt(i);
+        if (improved) return 0;
+        int seconds = failures switch { 1 => 30, 2 => 90, _ => 300 };
+        if (entries.Count == 32) entries.RemoveAt(0);
+        entries.Add(new(key, id, load, action, now, failures, now + seconds * 1000));
+        return seconds;
+    }
+
+    internal void Clear() => entries.Clear();
+}
+
 /// <summary>
 /// The learner may veto a candidate or recommend a less intrusive action. It cannot admit a
 /// protected process or override an identity, workload, temperature, foreground or WAL check.
@@ -28,6 +73,7 @@ internal sealed class AdaptivePolicy : IDisposable
     private readonly BrainAudit audit;
     private readonly AdaptiveModel model;
     private readonly Dictionary<Guid, long> localCooldowns = new();
+    private readonly TrialDelays delays = new();
     private FeedbackTarget target;
     private string targetId = "";
     private bool targetReleased;
@@ -37,7 +83,8 @@ internal sealed class AdaptivePolicy : IDisposable
     private double initialTail = double.NaN;
     private long acquired = -1;
     private ContextIdentity activeContext;
-    private bool armed;
+    private bool armed, automatic, allowPromotion, waitForRelease;
+    private long cleanAfter;
     private static long Utc => DateTimeOffset.UtcNow.ToUnixTimeSeconds();
 
     internal AdaptivePolicy(string folder, BrainAudit audit)
@@ -53,8 +100,20 @@ internal sealed class AdaptivePolicy : IDisposable
     internal AdaptiveModel Model => model;
     internal bool Invalid => disk.Invalid || capacityBlocked;
     internal bool SaveFailed => disk.Failed;
-    internal bool Enabled { get => enabled; set => enabled = value; }
+    internal bool Enabled
+    {
+        get => enabled;
+        set
+        {
+            if (enabled && !value) { delays.Clear(); window.Reset(""); }
+            enabled = value;
+        }
+    }
     internal string Selection => selection;
+    internal bool ComparisonLost { get; private set; }
+    internal bool HasBaseline(Sample s, in ContextIdentity id, long now) => window.HasBaseline(s, id, now);
+    internal bool Delayed(Guid key, in ContextIdentity id, in DecisionContext load, LearningAction action, long now) =>
+        enabled && delays.Waiting(key, id, load, action, now);
     internal static Guid KeyForPath(string path)
     {
         if (path.Length == 0) return Guid.Empty;
@@ -111,6 +170,7 @@ internal sealed class AdaptivePolicy : IDisposable
             return;
         }
         Stop("");
+        delays.Clear();
         ClearTarget();
         long utc = Utc;
         model.ForgetResults(utc);
@@ -152,9 +212,11 @@ internal sealed class AdaptivePolicy : IDisposable
         return LearningAction.Efficiency;
     }
 
-    internal LearningAction Select(Sample s, List<JobRecord> workers, double load, bool topology, bool custom)
+    internal LearningAction Select(Sample s, List<JobRecord> workers, double load, bool topology, bool custom,
+        in ContextIdentity id, long now)
     {
-        if (workers.Count == 0 || Invalid || disk.ResetPending || disk.ResetFailed) return LearningAction.Observe;
+        if (workers.Count == 0 || Invalid || disk.ResetPending || disk.ResetFailed)
+        { selection = "学习记录尚未就绪"; return LearningAction.Observe; }
         Guid key = workers[0].ImageKey;
         if (IsProtected(key)) { selection = "目标处于保护或冷却期"; return LearningAction.Observe; }
         if (!enabled || disk.Failed)
@@ -163,7 +225,11 @@ internal sealed class AdaptivePolicy : IDisposable
             !LearningWindow.Confounded(s) && s.PCore >= 65 && s.ECore is >= 0 and < 75;
         foreach (var w in workers)
             if (!JobSafety.StrongCandidate(w) || w.ImageKey != key) { strong = false; break; }
-        var decision = Choose(model, key, DecisionContext.From(s, load), strong, Utc);
+        var features = DecisionContext.From(s, load);
+        if (!custom && id.Stage == ThermalStage.Normal && Delayed(key, id, features, LearningAction.Yield, now))
+        { selection = "上次让路未见改善，暂缓重试"; return LearningAction.Observe; }
+        strong &= !Delayed(key, id, features, LearningAction.Efficiency, now);
+        var decision = Choose(model, key, features, strong, Utc);
         selection = decision switch
         {
             LearningAction.Observe => "相似情境下曾退化，继续观察",
@@ -203,19 +269,39 @@ internal sealed class AdaptivePolicy : IDisposable
         return new(key, load, n, signature);
     }
 
-    internal void Acquired(LearningAction action, Sample s, in ContextIdentity id, in CandidateLoad load, long now)
+    internal void Acquired(LearningAction action, Sample s, in ContextIdentity id, in CandidateLoad load, long now,
+        bool regular = true, bool promote = true, bool measurable = true)
     {
         initialTail = LearningWindow.Tail(s);
         activeContext = id;
         acquired = now;
         armed = true;
-        if (enabled) window.Begin(action, s, id, load, now);
+        automatic = regular;
+        allowPromotion = promote;
+        ComparisonLost = false;
+        if (enabled && regular && measurable) ComparisonLost = !window.Begin(action, s, id, load, now);
+        else window.Reset("");
+    }
+
+    // A new rule or thermal request can keep an already verified priority-only
+    // hint. Close the automatic comparison even on its last observation, but
+    // leave the safety reference and the eventual post-release washout armed.
+    internal void EndAutomaticComparison()
+    {
+        bool interrupted = window.Evaluating || ComparisonLost;
+        window.Reset("本轮改由规则或温控请求保持");
+        ComparisonLost = false;
+        allowPromotion = false;
+        selection = "临时保持原有的后台优先级调整";
+        if (interrupted) outcome = "让路依据已变，本轮未计入自动学习";
     }
 
     internal void Stop(string reason)
     {
         window.Reset(reason);
+        waitForRelease |= armed;
         armed = false;
+        ComparisonLost = false;
         selection = "";
     }
 
@@ -223,6 +309,7 @@ internal sealed class AdaptivePolicy : IDisposable
     {
         if (!armed || now < acquired) return false;
         if (id.Pid != activeContext.Pid || id.Birth != activeContext.Birth || id.Epoch != activeContext.Epoch ||
+            automatic && id.Chain != 0 && activeContext.Chain != 0 && id.Chain != activeContext.Chain ||
             id.Presenter > 0 && activeContext.Presenter > 0 &&
                 (id.Presenter != activeContext.Presenter || id.PresenterBirth != activeContext.PresenterBirth))
             return true;
@@ -234,8 +321,11 @@ internal sealed class AdaptivePolicy : IDisposable
     // Fast safety uses only corroborated foreground timing from the very same swap chain.
     // A release here is not a reward label. It must not blacklist the target on an ambiguous spike.
     internal bool SevereFast(in FastTelemetryPlane fast, long now)
+        => armed && now >= acquired && SevereFast(fast, activeContext, initialTail);
+
+    internal static bool SevereFast(in FastTelemetryPlane fast, in ContextIdentity activeContext, double initialTail)
     {
-        if (!armed || now < acquired || activeContext.Chain == 0 || !double.IsFinite(initialTail) || initialTail <= 0 ||
+        if (activeContext.Chain == 0 || !double.IsFinite(initialTail) || initialTail <= 0 ||
             fast.Evidence != FrameEvidence.Valid || fast.ForegroundFrames == 0 || fast.IsLoadingScreen != 0 ||
             fast.Header.ForegroundPid != activeContext.Pid || fast.Header.ForegroundBirth != activeContext.Birth ||
             fast.Header.ForegroundEpoch != activeContext.Epoch || fast.DominantSwapChain != activeContext.Chain ||
@@ -245,17 +335,40 @@ internal sealed class AdaptivePolicy : IDisposable
         return fast.P99Ms > Math.Max(initialTail * 1.75, initialTail + 8);
     }
 
-    internal void Observe(Sample s, in ContextIdentity id, in CandidateLoad load, long now, bool stable)
+    // True asks the scheduler to end a measured but unhelpful automatic trial.
+    // Severe regressions keep their independent, more protective rollback path.
+    internal bool Observe(Sample s, in ContextIdentity id, in CandidateLoad load, long now, bool stable)
     {
-        if (!window.Tick(s, id, load, now, enabled && stable && !Invalid && !disk.ResetPending && !disk.ResetFailed, out var r)) return;
-        if (!model.Observe(r.Action, r.Features, r.Reward, r.Weight)) return;
+        // Start the washout at the first verified unmodified sample, not when
+        // the rollback was requested. A pending release can take more than a tick.
+        if (waitForRelease && stable && load.Count == 0)
+        {
+            cleanAfter = now + 3600;
+            waitForRelease = false;
+        }
+        if (!armed && now < cleanAfter) { window.Reset("等待调整前的帧样本退出统计窗口"); return false; }
+        bool evaluating = window.Evaluating;
+        if (!window.Tick(s, id, load, now, enabled && stable && !Invalid && !disk.ResetPending && !disk.ResetFailed, out var r))
+        {
+            if (evaluating && armed && automatic && !window.Evaluating) ComparisonLost = true;
+            return false;
+        }
+        if (!model.Observe(r.Action, r.Features, r.Reward, r.Weight)) return false;
+        int retrySeconds = 0;
         if (r.Action != LearningAction.Observe)
         {
             bool bad = r.Reward <= -.08;
+            var drift = model.Predict(LearningAction.Observe, r.Features);
+            double floor = model.Samples(LearningAction.Observe) >= 5 ? Math.Max(0, drift.Low) : 0;
+            bool improved = r.Reward > floor + .04 && r.Weight >= .50;
+            // Uncertain gains do not count toward promotion or repeated-failure backoff.
+            // Only an unhelpful median or a reliably successful trial changes the delay.
+            if (!bad && r.Weight >= .50 && (improved || r.NetChange <= floor + .04))
+                retrySeconds = delays.Record(r.Key, id, r.Features, r.Action, now, improved);
             long utc = Utc;
             if (model.Ensure(r.Key, utc) is { } p)
             {
-                if (r.Reward > .04 && r.Weight >= .50)
+                if (improved && allowPromotion)
                 {
                     if (r.Action == LearningAction.Yield) p.YieldWins = Math.Min(1_000_000, p.YieldWins + 1);
                     else p.EfficiencyWins = Math.Min(1_000_000, p.EfficiencyWins + 1);
@@ -267,13 +380,19 @@ internal sealed class AdaptivePolicy : IDisposable
                     p.CpuCooldown = Math.Max(p.CpuCooldown, utc + (p.Setbacks >= 2 ? 86400 : 300));
                 }
             }
-            outcome = $"近期调整前后慢帧 {r.BeforeMs:0.0} → {r.AfterMs:0.0} ms";
-            audit.Add("LEARN_EFFECT", "完成同场景复核", outcome, false,
-                [$"有效权重 {r.Weight:0.00}，计入后台负载变化后的评分 {r.Reward:+0.00;-0.00;0.00}",
-                 "包含两秒迁移缓冲，仅作关联观测"], target.Known && target.Key == r.Key ? target.Name : "");
+            else if (bad) capacityBlocked = true;
+            string result = bad ? "已请求回退" : retrySeconds > 0 ? "改善不足，先恢复" :
+                improved ? "扣除单次波动后仍有改善" : "波动较大，暂不升级";
+            outcome = $"慢帧 {r.BeforeMs:0.0} → {r.AfterMs:0.0} ms，{result}";
+            audit.Add("LEARN_EFFECT", r.Action == LearningAction.Yield ? "复核降低优先级" : "复核能效核调度", outcome, false,
+                [$"计入整段后台占核下降（平均 {r.MeanCoreLoss * 100:0.0}%）后，保守评分 {r.Reward:+0.00;-0.00;0.00}",
+                 $"样本权重 {r.Weight:0.00}，前后变化不代表因果",
+                 retrySeconds > 0 ? $"同一任务和负载下，{retrySeconds} 秒内不重复这项调整" :
+                     "复核时依次剔除可能来自同一次停顿的读数"], target.Known && target.Key == r.Key ? target.Name : "");
         }
         else if (outcome.Length == 0) outcome = "已记录未干预时的自然帧时间波动";
         Remember(now, r.Action != LearningAction.Observe);
+        return retrySeconds > 0;
     }
 
     internal void MemoryObservation(Guid key, bool rebound, bool verified, long now)
@@ -335,7 +454,8 @@ internal sealed class AdaptivePolicy : IDisposable
             return;
         }
         if (s.InvalidContext) { ClearTarget(); return; }
-        if (targetReleased || !target.Matches(selected.Id, selected.Birth, selected.ImageKey, now))
+        if (targetReleased || target.Epoch != epoch || target.Foreground != s.ForegroundPid ||
+            target.ForegroundBirth != fgBirth || !target.Matches(selected.Id, selected.Birth, selected.ImageKey, now))
         {
             lastChange = now;
             targetId = Guid.NewGuid().ToString("N");
@@ -390,6 +510,9 @@ internal sealed class AdaptivePolicy : IDisposable
     {
         ReportReset(now);
         s.LearnedWindows = model.Windows;
+        s.BaselineWindows = model.Samples(LearningAction.Observe);
+        s.YieldWindows = model.Samples(LearningAction.Yield);
+        s.EfficiencyWindows = model.Samples(LearningAction.Efficiency);
         s.NegativeFeedback = model.FeedbackCount;
         s.LearningTarget = target.Stable(now) ? target.Name : "";
         s.LearningTargetId = target.Stable(now) ? targetId : "";

@@ -3,7 +3,7 @@ namespace Pulse;
 partial class Sample
 {
     // Temperatures in °C, load/fan/life/volume/battery in %, power in W, clocks in MHz.
-    // CpuStamp is the HWiNFO key's last write as UTC Unix milliseconds. Zero = no validated fresh package and throttle pair.
+    // CpuStamp is the hardware query or original sensor export time in UTC Unix milliseconds. Zero = no validated fresh package and throttle pair.
     public long CpuStamp;
     // UTC Unix ms. HWiNFO uses its export generation. Driver fields use query time, never log time.
     public long GpuLoadStamp, GpuPowerStamp, GpuTempStamp, GpuDriverStamp;
@@ -17,6 +17,8 @@ partial class Sample
         else { GpuPower = double.NaN; GpuPowerStamp = 0; GpuPowerAgeMs = -1; }
     }
     public bool Throttled, GpuThrottled, Remote;
+    // Display availability only. A missing thermal flag is not a negative reading.
+    public bool GpuThrottleObserved;
     public double Cpu = double.NaN, CpuTemp = double.NaN, CpuPower = double.NaN, CpuMHz = double.NaN;
     public double PCore = double.NaN, ECore = double.NaN, Dpc = double.NaN;
     public string CpuSource = "", CpuClockSource = "";

@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <NoWarn>$(NoWarn);CS0649</NoWarn>
+    <PulseSource Condition="'$(PulseSource)' == ''">../../src</PulseSource>
+    <DefineConstants Condition="'$(Reference420)' == 'true'">$(DefineConstants);REFERENCE420</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="FrameReplay.cs" />
+    <Compile Include="BatchEvidence.cs" />
+    <Compile Include="$(PulseSource)/Core/*.cs" />
+    <Compile Include="$(PulseSource)/Brain/*.cs" />
+    <Compile Include="$(PulseSource)/Frames.cs" />
+    <Compile Include="$(PulseSource)/Sensors/SensorSample.cs" />
+    <Compile Include="$(PulseSource)/Sensors/CpuCollector.cs" />
+    <Compile Include="$(PulseSource)/Sensors/HwInfoShared.cs" />
+  </ItemGroup>
+</Project>

@@ -13,8 +13,8 @@ internal sealed class ThemeManifest
     internal static readonly string[] Ids = ["obsidian-glass", "porcelain-light", "tactical-oled"];
     internal readonly int Kind;
     internal uint Base, Rail, Accent, Primary, Secondary, Critical;
-    internal float Opacity, Cut = 15f, Refraction = 1f, Stroke = 1.35f;
-    internal string Heading = "Microsoft YaHei UI", Number = "Segoe UI", Unit = "Segoe UI";
+    internal float Opacity, Cut = 8f, Refraction = 1f, Stroke = 1.35f;
+    internal string Heading = "Noto Sans SC", Number = "Bahnschrift", Unit = "Segoe UI";
 
     internal static int Index(string key) => key switch
     {
@@ -29,18 +29,19 @@ internal sealed class ThemeManifest
         switch (i)
         {
             case 1:
-                Base = 0xF5F8FF; Rail = 0x3468B0; Accent = 0x007E68;
-                Primary = 0x111F36; Secondary = 0x51617C; Critical = 0xC9353B;
+                Base = 0xF8FAFB; Rail = 0x185C75; Accent = 0x922449;
+                Primary = 0x152A34; Secondary = 0x415C67; Critical = 0xA32416;
                 Opacity = .98f;
                 break;
             case 2:
-                Base = 0x000000; Rail = 0xBED49E; Accent = 0xC1F06A;
-                Primary = 0xF8FCF1; Secondary = 0xA7B6AA; Critical = 0xFF867B;
+                Base = 0x000000; Rail = 0xBBD8E1; Accent = 0xEED59F;
+                Primary = 0xF3F5F3; Secondary = 0xB9C4C5; Critical = 0xFF9586;
+                Cut = 6f;
                 Opacity = 1f;
                 break;
             default:
-                Base = 0x101725; Rail = 0x7BB6FF; Accent = 0x51E1BC;
-                Primary = 0xF5F8FF; Secondary = 0xA8B9D2; Critical = 0xFF837C;
+                Base = 0x10232D; Rail = 0x86D3E5; Accent = 0xFF9DB7;
+                Primary = 0xEDF4F4; Secondary = 0xB2C7CD; Critical = 0xFF9586;
                 Opacity = .96f;
                 break;
         }

@@ -8,11 +8,13 @@ internal static partial class Regression
         output.Clear();
         FeedbackChecks();
         DesktopPackets();
+        RuleReplayChecks();
+        HistoryReplayChecks();
         void F(string label,double[] intervals,int expected,double m,double p,double l) {
             double[] x=intervals.ToArray();int[] bins=new int[7];
             PresentListener.PacingFromIntervals(x,x.Length,out int s,out double v50,out double v95,out double v99,out double low,out double phi,bins);
             bool check=s==expected && eq(v50,m) && eq(v99,p) && (eq(low,l) || (double.IsNaN(l)&&double.IsNaN(low))) && bins.Sum()==x.Length && (expected==0?phi==0:phi>0 && phi<=1);
-            Test("帧时间",label,check,$"P50 {v50:F2} ms，P99 {v99:F2} ms，1% Low {low:F2}，毛刺 {s}，Φ {phi:F3}");
+            Test("帧时间",label,check,$"P50 {v50:F2} ms，P99 {v99:F2} ms，1% Low {low:F2}，长帧 {s}，Φ {phi:F3}");
         }
         F("720 帧均匀 240 FPS",Enumerable.Repeat(1000d/240,720).ToArray(),0,1000d/240,1000d/240,240);
         F("720 个间隔里只有一个 100 ms",Enumerable.Repeat(4d,719).Append(100d).ToArray(),1,4,4,62.5);

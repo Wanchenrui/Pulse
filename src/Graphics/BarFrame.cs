@@ -19,7 +19,7 @@ internal sealed class BarFrame
     public float DpiScale;
     public int HorizonMode = 2; // 1 = capsule, 2 = expanded, 3 = independent drawer
     public bool BottomAnchored;
-    public string CapsuleLabel = "—", CapsuleValue = "—", CapsuleSub = "";
+    public string CapsuleLabel = "—", CapsuleValue = "—", CapsuleSub = "", CapsuleUnit = "";
     public bool CapsuleHover;
     public HudBladeFrame Drawer;
 }
@@ -33,4 +33,6 @@ internal sealed class BarSlot
     public float[] History = Array.Empty<float>();
     public int Count = -1;
     public bool Hover;
+    internal bool Selected, IsGuard;
+    internal byte Channel;
 }

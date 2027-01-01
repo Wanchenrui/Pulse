@@ -1,5 +1,8 @@
 param(
     [switch]$Batch,
+    [switch]$IdleRestore,
+    [switch]$Dispatch,
+    [switch]$MemoryPriority,
     [string]$ToolRoot = $env:PULSE_TOOL_ROOT,
     [string]$OutDir
 )
@@ -24,6 +27,10 @@ try {
         $env:NUGET_PACKAGES="$tools\packages"
         $vc=(Get-ChildItem -LiteralPath "$tools\vc\Contents\VC\Tools\MSVC" -Directory | Sort-Object Name -Descending | Select-Object -First 1).FullName
         $env:PATH="$env:DOTNET_ROOT;$vc\bin\Hostx64\x64;$oldPath"
+        # NativeAOT invokes link.exe via cmd. Keep the same long-PATH guard as build.ps1.
+        if ($env:PATH.Length -gt 8100) {
+            $env:PATH="$env:DOTNET_ROOT;$vc\bin\Hostx64\x64;$env:SystemRoot\System32;$env:SystemRoot"
+        }
         $env:LIB="$vc\lib\x64;$tools\winlib\c\um\x64;$tools\winlib\c\ucrt\x64"
         $native=@('-p:IlcUseEnvironmentalTools=true','--source',"$tools\feed")
     } else {
@@ -40,6 +47,19 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "NativeAOT test build failed" }
     & $exe | Tee-Object -FilePath "$here\checks.txt"
     if ($LASTEXITCODE -ne 0) { throw "Brain invariant test failed" }
+    if ($MemoryPriority) {
+        & $exe --memory-priority | Tee-Object -FilePath "$here\memory-priority.txt"
+        if ($LASTEXITCODE -ne 0) { throw "Isolated memory priority test failed" }
+    }
+    if ($IdleRestore) {
+        & $exe --idle-restore | Tee-Object -FilePath "$here\idle-restore.txt"
+        if ($LASTEXITCODE -ne 0) { throw "Isolated idle priority restoration failed" }
+    }
+    if ($Dispatch) {
+        & $exe --dispatch | Set-Content -Encoding UTF8 -LiteralPath "$here\dispatch.csv"
+        if ($LASTEXITCODE -ne 0) { throw "Isolated dispatch check incomplete. Inspect dispatch.csv before use." }
+        Write-Output "Dispatch measurements at $here\dispatch.csv"
+    }
     if ($Batch) {
         & $exe --batch | Tee-Object -FilePath "$here\batch.txt"
         if ($LASTEXITCODE -ne 0) { throw "Isolated batch test failed" }

@@ -40,6 +40,7 @@ internal struct GpuReading
         if(double.IsFinite(Rpm)) s.FanRpm=Rpm;
         if(double.IsFinite(Reasons))
         {
+            s.GpuThrottleObserved=true;
             s.GpuLimitMask=Reasons;
             s.GpuLimit=Limits;
             s.GpuThrottled |= ((ulong)Reasons & 0x60)!=0;

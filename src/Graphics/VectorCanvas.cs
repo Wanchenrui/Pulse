@@ -29,9 +29,8 @@ internal abstract unsafe class VectorPainter : WidgetPainter
     private nint tabular;
     private struct Run
     {
-        public string? Text;
+        public LabelKey Text;
         public Face Font;
-        public int Offset, Length;
         public nint Layout;
         public float Width, Mid;
     }
@@ -63,20 +62,19 @@ internal abstract unsafe class VectorPainter : WidgetPainter
         return fmt;
     }
 
-    protected override float Measure(int column, string text, Face face, int offset = 0, int length = -1)
+    protected override float Measure(int column, ReadOnlySpan<char> text, Face face)
     {
         ref Run r = ref runs[firstRun + column];
-        if (r.Text == text && r.Font == face && r.Offset == offset && r.Length == length) return r.Width;
+        if (r.Font == face && r.Text.Matches(text)) return r.Width;
         Release(ref r.Layout);
         r = default;
-        if (string.IsNullOrEmpty(text)) return 0;
-        int count = Math.Min(256, length < 0 ? text.Length - offset : length);
-        if (count <= 0 || offset < 0 || offset > text.Length - count) return 0;
+        if (text.IsEmpty) return 0;
+        int count = Math.Min(256, text.Length);
         nint fmt = Format(face), layout = 0;
         fixed (char* chars = text)
         {
             Check(((delegate* unmanaged[Stdcall]<nint, char*, int, nint, float, float, nint*, int>)V(dwrite, 18))
-                (dwrite, chars + offset, count, fmt, 4096f, 64f, &layout), "CreateTextLayout");
+                (dwrite, chars, count, fmt, 4096f, 64f, &layout), "CreateTextLayout");
         }
         r.Layout = layout;
         if (face is Face.Value or Face.Compact or Face.Pill or Face.Big)
@@ -93,8 +91,7 @@ internal abstract unsafe class VectorPainter : WidgetPainter
         }
         float* metrics = stackalloc float[9];
         Check(((delegate* unmanaged[Stdcall]<nint, float*, int>)V(layout, 60))(layout, metrics), "GetMetrics");
-        r.Text = text;
-        r.Offset = offset; r.Length = length;
+        r.Text.Remember(text);
         r.Font = face;
         r.Width = metrics[2];
         r.Mid = metrics[1] + metrics[4] * .5f;

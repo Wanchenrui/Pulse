@@ -7,18 +7,6 @@ namespace Pulse;
 
 internal static partial class Test
 {
-    private static Sample Timing(long now) => new()
-    {
-        ForegroundPid = 157, ForegroundFrames = true, GameForeground = true,
-        FrameCount = 300, Fps = 100, Low = 100, P50 = 9, P95 = 10, P99 = 10,
-        ActivityStamp = now, PCore = 76, ECore = 49, Cpu = 57, Gpu = 48, Commit = 59,
-        WorkerCores = 4, PhiStutter = .04, Down = 700
-    };
-
-    private static readonly ContextIdentity TestContext = new(157, 100000, 10, 150, ThermalStage.Normal, true, false, 201, 100100);
-    private static readonly Guid Target = AdaptivePolicy.KeyForPath(@"D:\batch\worker.exe");
-    private static readonly CandidateLoad Heavy = new(Target, 4, 2, 123456);
-
     private static void AdaptiveChecks(string folder)
     {
         PressureChecks();
@@ -245,7 +233,7 @@ internal static partial class Test
         }
         Check(rewards == 1 && result is { Action: LearningAction.Yield, BeforeMs: 10, Weight: > .99 } &&
             Math.Abs(result.AfterMs - 7) < .01 && Math.Abs(result.Reward - .29) < .001,
-            "two transient seconds omitted; eight overlapping snapshots form one weighted observation");
+            "migration and partially overlapping baseline captures omitted; remaining readings form one weighted observation");
         foreach (string noise in new[] { "epoch", "birth", "chain", "presenter", "presenter-reused", "thermal",
             "missing", "loading", "idle", "swap", "other-load", "unknown-load",
             "WHEA", "audio", "delayed", "cap", "remote", "loss", "throughput", "unknown-network", "disabled" })

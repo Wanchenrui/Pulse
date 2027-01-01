@@ -23,7 +23,7 @@
 - 桌面合成使用独立的 Dwm-Core 时间线。优先使用可用输出的退役记录，缺失时读取唯一的 CurrentFrameId 事件。不同屏幕不相加。该速率无法直接度量某个播放器的丢帧、显示扫描或 MPO 是否工作。
 - `Sensors/ActivityCollector.cs` 和 `Sensors/GpuEngine.cs` 使用 Windows GPU Engine 性能计数器按进程区分解码、编码、渲染和计算。优先通过 [PerfLib V2](https://learn.microsoft.com/en-us/windows/win32/perfctrs/using-the-perflib-functions-to-consume-counter-data) 核对计数器类型、时间单位、实例号和实例名，遇到不支持的注册信息或数据布局时关闭原查询，改用 PDH 并重新积累基线。`AudioCollector.cs` 读取会话归属与活动，不录制声音。支持的音频引擎异常另由 ETW 记录。信号可用性取决于 Windows 与驱动。[PDH 数组接口](https://learn.microsoft.com/en-us/windows/win32/api/pdh/nf-pdh-pdhgetformattedcounterarrayw) · [WASAPI 会话枚举](https://learn.microsoft.com/en-us/windows/win32/api/audiopolicy/nf-audiopolicy-iaudiosessionmanager2-getsessionenumerator)
 - `MediaTracker.cs` 以可见窗口、进程关系和设备活动确定播放应用。窗口横跨两块屏幕时，两边均受保护，普通最大化边框不触发相邻屏幕。相同播放进程在不同屏幕上有多个窗口时，对象归属可能不明确。此时保护相关屏幕，单独的播放帧指标留空。
-- 温度源优先读取用户已有的可验证信息。HWiNFO 共享数据不可用时，可使用受支持的其他读数。无有效封装温度时不因离线而新触发限频。磁盘样本携带采集时刻，复用缓存不增加低负载连续计数。
+- 单路 Intel Raptor Lake-S 桌面处理器通过已有的 PawnIO 接口直读封装温度。后台线程核验处理器、接口和[只读模块](../third_party/PawnIO/NOTICE.md)，每次成对读取温度基准与当前封装状态。超过 2.5 秒未更新就撤下直读，独立评估已有的 HWiNFO 数据。不同来源的温度和热状态不会拼接，ACPI 热区不能代替 CPU。缺测不新触发限频。磁盘样本携带采集时刻，复用缓存不增加低负载连续计数。
 
 ## 卡顿反馈的时间范围
 
@@ -35,11 +35,23 @@
 
 ## 显示与交互
 
-默认收起状态使用 Direct2D、DirectWrite 和 WIC 位图，通过独立的普通 Win32 窗口处理输入与重绘，无需常驻 D3D 设备。展开时先保留可交互画面。持续展开约 550 毫秒后可后台准备 DirectComposition，避开按压或已打开的抽屉，再完成交接。收回约 15 秒后可释放加速资源。固定悬浮条和自定义半透明外观保留合成路径，使用交换链等待对象控制提交节奏。静态材质和曲线由本机绘制，界面不读取桌面像素。微胶囊在读数发生有意义的变化后重绘。用户主动选择的轻量模式、设备不可用、冷恢复首帧和临时查看有独立绘制路径。[DXGI 帧等待对象](https://learn.microsoft.com/en-us/windows/win32/api/dxgi1_3/nf-dxgi1_3-idxgiswapchain2-getframelatencywaitableobject)
+默认收起状态使用 Direct2D、DirectWrite 和 WIC 位图，通过独立的普通 Win32 窗口处理输入与重绘，无需常驻 D3D 设备。展开时先保留可交互画面。持续展开约 550 毫秒后可后台准备 DirectComposition，避开按压或已打开的抽屉，再完成交接。收回约 15 秒后可释放加速资源。固定悬浮条和自定义半透明外观保留合成路径，使用交换链等待对象控制提交节奏。静态材质和曲线由本机绘制，界面不读取桌面像素。收起的小条在读数发生有意义的变化后重绘。用户主动选择的轻量模式、设备不可用、冷恢复首帧和临时查看有独立绘制路径。[DXGI 帧等待对象](https://learn.microsoft.com/en-us/windows/win32/api/dxgi1_3/nf-dxgi1_3-idxgiswapchain2-getframelatencywaitableobject)
 
-同屏保护时隐藏常驻窗口并暂停绘制，明确按住瞬瞄键时可短暂查看。播放证据消失后保留约九秒的保护，减少短暂切流造成的闪烁。长时间隐藏会释放图形资源，重新显示时先提供可交互画面。隐藏期间仍保留事件处理能力。屏幕保护无法修复外部播放器、网络、显卡或系统级故障。
+同屏保护时隐藏常驻窗口并暂停绘制，按住设置的速览键时可临时查看。播放证据消失后保留约九秒的保护，减少短暂切流造成的闪烁。长时间隐藏会释放图形资源，重新显示时先提供可交互画面。隐藏期间仍保留事件处理能力。屏幕保护无法修复外部播放器、网络、显卡或系统级故障。
 
 ## 记录与可用空间
+
+控制台以独立递增的写入序号续接两条时间线。相同毫秒只取第一条完整记录。如果其后在同一毫秒内确认帧来源变化，则只清除对应的帧通道。系统校时导致时间戳倒退时，重置两条曲线和未完成的五秒均值。重连时即使墙上时钟恰好复用了原来的时刻，也不拼接校时前的记录。前台帧已失效、事件迟到、帧记录不全和加载分别占 `signalMask` 的第 22 至 25 位，从 0 开始编号。
+
+控制台的秒级和五秒级图表都使用采样当时算出的提交余量。五秒级按有效值求均值。单独保留的状态带对场景和判断阶段取该格最后一次记录，对动作、预警和越线标记取该格内是否发生过。硬件 CSV 新增各类学习计数、竞争计时、提交上限、预测窗口、状态标记和实际提交余量。后者用 MiB。已有列名保持原意，旧格式的记录按列名读取。
+
+游戏回放首先取当前会话内有连续记录的前台游戏片段。需要查盘时，比较本地游戏片段与按日期归档的硬件 CSV。较新的孤立读数不会遮住完整片段。程序继续按旧版 PLS1 的 29 项固定顺序写入 last-game.bin。启用本地历史时，另有一份不超过 8,440 字节的 last-game.extra，保存同批读数的物理可用量、提交余量、非分页池、预计时间和状态标记。校验同时覆盖主文件的摘要和补充内容。数量不符、主文件已更新、附加记录损坏或缺失时，只回放可核验的原记录。校验用于检测错配和损坏，不作为文件来源证明。
+
+当前会话按程序聚合私有提交、私有驻留及正增长，各取五组，去重后最多十五组。列表只随受限桌面通信传送，控制台请求时才得到快照，不随常规页面增量、截图导出、游戏片段或硬件 CSV 保存。关闭弹窗即清空表格。常规调度和内存增长记录仍可能单独包含进程名。
+
+Studio.Reply 接到本地核对请求时，才调用 CommitAccounts，在前后两次 [GetPerformanceInfo](https://learn.microsoft.com/windows/win32/api/psapi/ns-psapi-performance_information) 之间读取全机进程总量。原始缓冲立即清零并释放，数值缓存 1.5 秒。系统扩展结构没有稳定的公共布局保证，按系统版本、长度、对齐和公开读数交叉检查，无法确认的字段留空。此工作不进入采样或帧检测线程。
+
+客户端只接收经处理的对局摘要。MatchMemory 按游戏进程的出生时间分隔，低余量时长以单调时钟累计。切出 30 分钟、锁屏或新游戏进程接替时清除。IdleHeap 使用 [HeapOptimizeResources](https://learn.microsoft.com/windows/win32/api/heapapi/nf-heapapi-heapsetinformation) 请求 Windows 归还本进程原生堆的空闲缓存。OwnHeap 与 HudHeap 分别写两边的请求次数、最近一次自身私有提交和驻留的有符号变化，变化可能包含进程此间的其他分配。
 
 历史线程每 30 秒调用 [GetDiskFreeSpaceExW](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getdiskfreespaceexw)，按当前账户在数据目录的可用空间判断。低于 256 MiB 时暂停硬件历史、游戏回放和决策历史的新增写入，低于 16 MiB 也会暂停运行状态快照。捕获到[卷已满的写入错误](https://learn.microsoft.com/en-us/windows/win32/debug/system-error-codes--0-499-)后，记录线程先退避 30 秒。当可用空间恢复到 512 MiB 及以上，继续写历史。`HistoryPaused`、`HistoryFreeMiB` 和 `HistoryDiskFull` 分别记录暂停状态、检查值和本次运行由写入失败触发的退避次数。没有可用读数时显示 -1。该机制不清理文件，不会延迟调度撤回所需的恢复日志。彻底无写入空间时，任何持久化都可能失败。
 

@@ -5,12 +5,13 @@ param(
     [switch] $RequireEtw,
     [string] $ToolRoot = $env:PULSE_TOOL_ROOT,
     [ValidateRange(0, 3600)] [int] $Seconds = 0,
-    [ValidateRange(0, 1800)] [int] $CompareEngines = 0
+    [ValidateRange(0, 1800)] [int] $CompareEngines = 0,
+    [string] $OutDir
 )
 $ErrorActionPreference = 'Stop'
 $pulseRoot = [IO.Path]::GetFullPath("$PSScriptRoot\..\..")
 $tools = $ToolRoot
-$run = Join-Path $pulseRoot '.build\sensors-validation'
+$run = if ($OutDir) { [IO.Path]::GetFullPath($OutDir) } else { Join-Path $pulseRoot '.build\sensors-validation' }
 $dotnet = "$tools\dotnet\dotnet.exe"
 $options = @()
 $before = @{}
@@ -26,6 +27,11 @@ try {
     $env:NUGET_PACKAGES = "$tools\packages"
     $vc = (Get-ChildItem -LiteralPath "$tools\vc\Contents\VC\Tools\MSVC" -Directory | Select-Object -First 1).FullName
     $env:PATH = "$env:DOTNET_ROOT;$vc\bin\Hostx64\x64;$env:PATH"
+    # NativeAOT uses cmd to run the linker. Follow the build and brain test
+    # scripts when a long inherited PATH would hide the local MSVC tools.
+    if ($env:PATH.Length -gt 8100) {
+        $env:PATH = "$env:DOTNET_ROOT;$vc\bin\Hostx64\x64;$env:SystemRoot\System32;$env:SystemRoot"
+    }
     $env:LIB = "$vc\lib\x64;$tools\winlib\c\um\x64;$tools\winlib\c\ucrt\x64"
     $options = @('-p:IlcUseEnvironmentalTools=true','--source',"$tools\feed")
     } else {

@@ -14,6 +14,7 @@ internal static class App
 // Neutral replicas of the host's data shape for the standalone AOT tests.
 partial class Sample
 {
+    public long Time;
     public double Fps = double.NaN, Low = double.NaN, P50 = double.NaN, P95 = double.NaN, P99 = double.NaN, PhiStutter = 0;
     public int ForegroundPid, FrameCount, PresentPid;
     public int Spikes;
@@ -24,7 +25,7 @@ partial class Sample
     public double MediaFps = double.NaN, MediaP99 = double.NaN;
     public bool ForegroundFrames, Fullscreen, Locked, IsLoadingScreen;
     public double Commit = double.NaN, Pool = double.NaN, Forecast = double.NaN, Memory = double.NaN;
-    public double Available = double.NaN, Limit = double.NaN;
+    public double Available = double.NaN, Limit = double.NaN, Total = double.NaN;
 }
 
 [JsonSourceGenerationOptions(IncludeFields = true, PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, GenerationMode = JsonSourceGenerationMode.Metadata)]
@@ -35,6 +36,18 @@ internal partial class Json : JsonSerializerContext { }
 internal static partial class Test
 {
     private static int checks;
+
+    private static Sample Timing(long now) => new()
+    {
+        ForegroundPid = 157, ForegroundFrames = true, GameForeground = true,
+        FrameCount = 300, Fps = 100, Low = 100, P50 = 9, P95 = 10, P99 = 10,
+        ActivityStamp = now, PCore = 76, ECore = 49, Cpu = 57, Gpu = 48, Commit = 59,
+        WorkerCores = 4, PhiStutter = .04, Down = 700
+    };
+
+    private static readonly ContextIdentity TestContext = new(157, 100000, 10, 150, ThermalStage.Normal, true, false, 201, 100100);
+    private static readonly Guid Target = AdaptivePolicy.KeyForPath(@"D:\batch\worker.exe");
+    private static readonly CandidateLoad Heavy = new(Target, 4, 2, 123456);
 
     private static void Assert(bool ok, string name)
     {
@@ -58,14 +71,21 @@ internal static partial class Test
         Console.OutputEncoding = Encoding.UTF8;
         try
         {
+#if PULSE_REPLAY
+            return Comparison(args);
+#else
             if (args.Length > 0 && args[0] == "--job-keeper") return BrainEngine.RunJobKeeper(args);
             return args switch
             {
                 [] => CheckAll(),
+                ["--idle-restore"] => IdleRestore(),
+                ["--memory-priority", ..] => MemoryPriorityProbe(args),
+                ["--dispatch"] => DispatchProbe(),
                 ["--batch"] => RunBatch(),
                 ["--helper", var id, "crash" or "recover" or "manual" or "feedback"] => TestBatch(id, args[2]),
-                _ => throw new ArgumentException("Use run.ps1 or run.ps1 -Batch")
+                _ => throw new ArgumentException("Use run.ps1, optionally with -IdleRestore, -Dispatch, or -Batch")
             };
+#endif
         }
         catch (Exception ex)
         {

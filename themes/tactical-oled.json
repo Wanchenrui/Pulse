@@ -1,15 +1,15 @@
 {
   "base": "#000000",
-  "rail": "#BED49E",
-  "accent": "#C1F06A",
-  "primary": "#F8FCF1",
-  "secondary": "#A7B6AA",
-  "critical": "#FF867B",
+  "rail": "#BBD8E1",
+  "accent": "#EED59F",
+  "primary": "#F3F5F3",
+  "secondary": "#B9C4C5",
+  "critical": "#FF9586",
   "opacity": 1,
-  "cut": 15,
+  "cut": 6,
   "refraction": 1,
   "stroke": 1.35,
-  "headingFont": "Microsoft YaHei UI",
-  "numberFont": "Segoe UI",
+  "headingFont": "Noto Sans SC",
+  "numberFont": "Bahnschrift",
   "unitFont": "Segoe UI"
 }

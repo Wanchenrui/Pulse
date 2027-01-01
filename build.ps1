@@ -30,6 +30,11 @@ try{
         $env:NUGET_PACKAGES="$ToolRoot\packages"
         $vc=(Get-ChildItem -LiteralPath "$ToolRoot\vc\Contents\VC\Tools\MSVC" -Directory | Sort-Object Name -Descending | Select-Object -First 1).FullName
         $env:PATH="$env:DOTNET_ROOT;$vc\bin\Hostx64\x64;$env:PATH"
+        # cmd.exe drops an inherited PATH above 8191 characters. NativeAOT
+        # dispatches link.exe through cmd.exe even when PowerShell found it.
+        if($env:PATH.Length -gt 8100){
+            $env:PATH="$env:DOTNET_ROOT;$vc\bin\Hostx64\x64;$env:SystemRoot\System32;$env:SystemRoot"
+        }
         $env:LIB="$vc\lib\x64;$ToolRoot\winlib\c\um\x64;$ToolRoot\winlib\c\ucrt\x64"
         $extra=@('-p:IlcUseEnvironmentalTools=true','--source',"$ToolRoot\feed")
     }else{

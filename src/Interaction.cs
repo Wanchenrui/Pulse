@@ -27,6 +27,9 @@ static unsafe partial class Shell
     static Point dragPoint;
     static Rect dragRect;
     static int hover = -1, pressedSlot = -1, dragMonitor, dragOrigin, snapX, snapY, wheel;
+    static int middleSlot = -1, middleX, middleY;
+    static long middleAt;
+    static Profile middlePage;
     static long hideAt = Never, overAt, peekUntil = Never;
     static long lastExpansion, captureUntil = Never;
     static Point revealPoint;
@@ -274,8 +277,31 @@ static unsafe partial class Shell
     internal static bool DragThreshold(int dx, int dy, int width, int height) =>
         Math.Abs((long)dx) >= Math.Max(1, width) || Math.Abs((long)dy) >= Math.Max(1, height);
 
+    // Middle click bypasses the automatic CPU/frame/decision tab choice.
+    // Only a complete gesture on the same displayed slot is accepted. No
+    // new capture, key registration or persistent configuration is needed.
+    static void ReadMetric(int x, int y, bool down)
+    {
+        int pressed = middleSlot;
+        middleSlot = -1;
+        if (!InputReady() || pressPending || dragging) return;
+        int slot = HitSlot(x, y);
+        if (slot < 0) return;
+        if (down)
+        {
+            middleSlot = slot; middleX = x; middleY = y;
+            middlePage = page; middleAt = Environment.TickCount64;
+            return;
+        }
+        int slop = HudGeometry.Px(6, dpiScale);
+        if (slot == pressed && ReferenceEquals(page, middlePage) && Environment.TickCount64 - middleAt <= 2000 &&
+            !DragThreshold(x - middleX, y - middleY, slop, slop))
+            OpenBladeForSlot(slot, readout: true);
+    }
+
     static void Press(int x, int y)
     {
+        middleSlot = -1;
         if (!InputReady() || pressPending || dragging) return;
         hoverAfterDrop = 0;
         EndCover();
@@ -398,6 +424,11 @@ static unsafe partial class Shell
             wheel = 0; dirty = true;
         }
         int next = HitSlot(x, y);
+        if (middleSlot >= 0)
+        {
+            int slop = HudGeometry.Px(6, dpiScale);
+            if (next != middleSlot || DragThreshold(x - middleX, y - middleY, slop, slop)) middleSlot = -1;
+        }
         if (next != hover) { hover = next; dirty = true; }
     }
 
@@ -464,7 +495,11 @@ static unsafe partial class Shell
                 int x = (short)(l & 0xFFFF), y = (short)((l >> 16) & 0xFFFF);
                 switch (msg)
                 {
-                    case Update: Volatile.Write(ref posted, 0); sampleReady = true; return 0;
+                    case Update:
+                        Volatile.Write(ref posted, 0);
+                        if (activeMenu) ObserveSample(App.Latest, Environment.TickCount64);
+                        sampleReady = true;
+                        return 0;
                     case ThemesMsg: dirty = panelDirty = true; activeRegion = -1; return 0;
                     case FgMsg:
                         if (!activeMenu && w != 0) focusChanged = true;
@@ -494,9 +529,11 @@ static unsafe partial class Shell
                     case 0x84: return h == BarWindow && InputReady() ? 1 : -1;
                     case 0x205: if (InputReady()) Popup(); return 0;
                     case 0x201: Press(x, y); return 0;
+                    case 0x207: ReadMetric(x, y, true); return 0;
+                    case 0x208: ReadMetric(x, y, false); return 0;
                     case 0x200: PointerMove(x, y); return 0;
                     case 0x202: Release(x, y); return 0;
-                    case 0x215: case 0x1F: EndDrag(false); break;
+                    case 0x215: case 0x1F: middleSlot = -1; EndDrag(false); break;
                     case 0x2A1:
                         if (frame.HorizonMode == 1 && HudGeometry.HoverToExpand(App.Config.Horizon.Pinned && !foldedPin,
                             App.Config.Horizon.CeilingKiss, dragging || pressPending, overBar, !InputReady()))
@@ -514,7 +551,7 @@ static unsafe partial class Shell
                         return 0;
                     case 0x2A3:
                         overBar = trackingBar = false;
-                        hover = -1; wheel = 0; dirty = true;
+                        hover = middleSlot = -1; wheel = 0; dirty = true;
                         ScheduleHide();
                         return 0;
                     case 0x20A:

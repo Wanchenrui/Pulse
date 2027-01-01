@@ -16,6 +16,7 @@ internal sealed class SensorHub : IDisposable
 
     private readonly object gate=new();
     private readonly CpuCollector cpu=new();
+    private readonly IntelDtsWorker package=new();
     private readonly HwInfoCollector hw=new();
     private readonly HwInfoShared sm2=new();
     private readonly ProbeWorker latency=new();
@@ -42,6 +43,7 @@ internal sealed class SensorHub : IDisposable
     {
         if (prefetched || stopping || sleeping) return;
         prefetched = true;
+        package.Request();
         sample.Set();
     }
     private GpuReading gpu=new();
@@ -69,7 +71,8 @@ internal sealed class SensorHub : IDisposable
         try {cpu.Read(s,now);} catch { }
         try {hw.Read(s,now);} catch { }
         try {sm2.Read(s,now);} catch { }
-        if(s.CpuStamp==0&&!double.IsFinite(s.CpuTemp))s.CpuSource="无可信封装温度 · 仅观察频率";
+        if(!prefetched) package.Request();
+        package.Copy(s,Environment.TickCount64);
         lock(gate)
         {
             if(stopping) return;
@@ -97,6 +100,7 @@ internal sealed class SensorHub : IDisposable
                 s.SoundingPids=sound.Sounding;
                 s.AudioSessionCount=sound.Active.Length;
                 s.SessionsReady=sound.SessionsReady;
+                s.AudioAttributionComplete=sound.AttributionComplete;
 #endif
             }
             if(!idle && activity.Stamp!=0 && now-activity.Stamp is >=0 and <=3500)
@@ -224,6 +228,7 @@ internal sealed class SensorHub : IDisposable
             stopping=true;
             sample.Set();
         }
+        package.Dispose();
         latency.Dispose();
         wireless.Dispose();
         if(hardware.Join(1200)) sample.Dispose();

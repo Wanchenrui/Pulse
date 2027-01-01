@@ -14,7 +14,7 @@
     <UseSystemResourceKeys>true</UseSystemResourceKeys>
     <EnableUnsafeBinaryFormatterSerialization>false</EnableUnsafeBinaryFormatterSerialization>
     <EventSourceSupport>false</EventSourceSupport>
-    <Version>4.1.0</Version>
+    <Version>4.4.2</Version>
     <Deterministic>true</Deterministic>
     <!-- The native linker increments the age of an existing PDB, which also
          changes the executable. Release builds keep runtime stack metadata
@@ -34,6 +34,7 @@
   <ItemGroup>
     <LinkerArg Include="/Brepro" Condition="'$(RuntimeIdentifier)' == 'win-x64'" />
     <LinkerArg Include="/PDBALTPATH:Pulse.pdb" Condition="'$(RuntimeIdentifier)' == 'win-x64' and '$(DebugType)' != 'none'" />
+    <EmbeddedResource Include="third_party/PawnIO/IntelMSR.bin" LogicalName="Pulse.IntelDts" />
     <EmbeddedResource Include="web/*" LogicalName="Pulse.web.%(Filename)%(Extension)" />
     <None Update="themes/*.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>

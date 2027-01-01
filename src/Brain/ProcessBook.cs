@@ -13,10 +13,11 @@ namespace Pulse;
 /// </summary>
 internal sealed unsafe class ProcessBook : IDisposable
 {
-    [StructLayout(LayoutKind.Explicit, Size = 208)]
+    [StructLayout(LayoutKind.Explicit, Size = 248)]
     private struct NativeProcess
     {
         [FieldOffset(0)] public uint Next;
+        [FieldOffset(8)] public long ResidentPrivate;
         // x64 SystemProcessInformation.HardFaultCount (Win7+), distinct from total soft + hard page faults.
         [FieldOffset(16)] public uint HardFaults;
         [FieldOffset(32)] public long Birth;
@@ -28,8 +29,11 @@ internal sealed unsafe class ProcessBook : IDisposable
         [FieldOffset(88)] public nint Parent;
         [FieldOffset(96)] public uint Handles;
         [FieldOffset(100)] public uint Session;
+        [FieldOffset(128)] public uint Faults;
         [FieldOffset(144)] public nuint WorkingSetBytes; // Confirmed x64 WorkingSetSize (0x90) — NOT 176!
         [FieldOffset(200)] public long PrivateBytes;     // PrivatePageCount (0xC8)
+        [FieldOffset(232)] public long ReadBytes;
+        [FieldOffset(240)] public long WrittenBytes;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -111,11 +115,15 @@ internal sealed unsafe class ProcessBook : IDisposable
         return false;
     }
 
+    internal static bool ComparableCpu(long lastPass, long currentPass, double divisor, long previous, long value) =>
+        lastPass > 0 && lastPass == currentPass - 1 && divisor > 0 && value >= previous;
+
     internal bool Update(Sample s, long now, bool checkGameLibraries = false)
     {
         Ready = ForegroundKnown = LegacyRunning = CompetingPulse = false;
         RunningGame = s.TopCpu = s.Target = s.GrowthTop = "";
         RunningGameId = s.Workers = 0;
+        s.Charges = null;
         s.WorkerCores = s.WorkerMiB = s.TopCpuPct = double.NaN;
         if (CheckPulse2Mutex()) CompetingPulse = true;
         if (!Read(out uint size)) return false;
@@ -145,9 +153,11 @@ internal sealed unsafe class ProcessBook : IDisposable
                 row.HandleCount = (int)p->Handles;
                 row.WorkingSetBytes = p->WorkingSetBytes > long.MaxValue ? long.MaxValue : (long)p->WorkingSetBytes;
                 row.PrivateBytes = Math.Max(0, p->PrivateBytes);
+                long resident = p->ResidentPrivate >= 0 && p->ResidentPrivate <= row.WorkingSetBytes &&
+                    (p->ResidentPrivate & 4095) == 0 ? p->ResidentPrivate : -1;
                 row.HasChildren = false;
                 long cpu = p->User + p->Kernel;
-                bool hadDelta = row.Pass != 0 && row.Pass == pass - 1 && divisor > 0 && cpu >= row.CpuTicks;
+                bool hadDelta = ComparableCpu(row.Pass, pass, divisor, row.CpuTicks, cpu);
                 row.HasValidCpuDelta = hadDelta;
                 row.Cores = hadDelta ? Math.Min(Environment.ProcessorCount, (cpu - row.CpuTicks) / divisor) : 0;
                 row.HardFaultsPerSec = HardFaultRate(row.HardFaults, p->HardFaults, elapsed, hadDelta);
@@ -158,11 +168,9 @@ internal sealed unsafe class ProcessBook : IDisposable
                 if (!hadDelta || row.Cores < .8 || id == s.ForegroundPid || elapsed > 6500) row.BusySince = -1;
                 else if (row.BusySince < 0) row.BusySince = now;
 
-                // Track cold idle timer for L4 MemoryShield (reset if CPU delta missing or >= 0.02 cores or foreground).
-                if (!hadDelta || row.Cores >= 0.02 || id == s.ForegroundPid || row.HardFaultsPerSec > 0)
-                    row.ColdSinceMs = -1;
-                else if (row.ColdSinceMs < 0)
-                    row.ColdSinceMs = now;
+                // The same snapshot supplies private RAM, paging and transfer counters.
+                // No process handles, command line or per-page probe on this path.
+                row.ObserveMemory(now, elapsed, resident, p->ReadBytes, p->WrittenBytes, p->Faults, id == s.ForegroundPid);
 
                 // Reset Anti-Hijack dwell timer when process drops below 0.5 cores, loses CPU delta, or enters foreground.
                 if (!hadDelta || row.Cores < 0.5 || id == s.ForegroundPid)
@@ -240,6 +248,9 @@ internal sealed unsafe class ProcessBook : IDisposable
             if (peak > 0) s.TopCpuPct = peak * 100 / Environment.ProcessorCount;
         }
         growth.Update(s, now, All);
+        int studio = 0;
+        Bus?.GetStudioChild(out studio, out _);
+        s.Charges = growth.Inspect(now, All, ForegroundKnown ? s.ForegroundPid : 0, studio > 0 && !s.Locked);
         return Ready = true;
     }
 
@@ -370,12 +381,45 @@ internal sealed class JobRecord
     internal readonly string Name;
     internal readonly bool IsGame, IsPython, Worker, SchedulableName, Player, Protected, GameGuard, IsCompanion;
     internal long Pass, CpuTicks, PrivateBytes, WorkingSetBytes;
+    internal long ResidentBytes = -1, ReadBytes = -1, WrittenBytes = -1;
+    internal uint Faults;
+    internal double FaultsPerSec = double.NaN, NewPagesMiB;
+    internal long LastGrowth = -1;
+    internal void ObserveMemory(long now, long elapsed, long ram, long reads, long writes, uint faults, bool front)
+    {
+        bool valid = HasValidCpuDelta && elapsed is >= 100 and <= 7500 && ram >= 0 && ResidentBytes >= 0 &&
+            ReadBytes >= 0 && WrittenBytes >= 0 && reads >= ReadBytes && writes >= WrittenBytes && faults >= Faults;
+        FaultsPerSec = valid ? (faults - Faults) * 1000d / elapsed : double.NaN;
+        // Reject even a low-CPU copy, stale scans, hard faults and bursts of activity.
+        // Slow, regular allocation can still be a useful target for future page priority.
+        bool quiet = valid && !front && Cores is >= 0 and < .02 && HardFaultsPerSec == 0 &&
+            FaultsPerSec <= 512 && reads - ReadBytes <= elapsed * 32 && writes - WrittenBytes <= elapsed * 32 &&
+            ram - ResidentBytes <= Math.Max(1024 * 1024, elapsed * 2048);
+        if (!quiet)
+        {
+            ColdSinceMs = -1;
+            NewPagesMiB = 0;
+            LastGrowth = -1;
+        }
+        else
+        {
+            if (ColdSinceMs < 0) { ColdSinceMs = now; NewPagesMiB = 0; LastGrowth = -1; }
+            if (ram > ResidentBytes && faults > Faults) LastGrowth = now;
+            // A 60 s moving estimate of positive growth, not bytes freed by a hint.
+            NewPagesMiB = NewPagesMiB * (1 - elapsed / 60000d) + Math.Max(0, ram - ResidentBytes) / 1048576d;
+        }
+        ResidentBytes = ram;
+        ReadBytes = reads;
+        WrittenBytes = writes;
+        Faults = faults;
+    }
     internal int Parent, HandleCount;
     internal double Cores;
     internal bool HasChildren, LibraryGame, CheckedLibrary, HasValidCpuDelta, BehavioralGame, FirstQosSeen, FirstQosHealthy;
     internal bool Visible, RecentForeground, RecentFamily, MediaProtected, HeavyBackground;
     internal long ForwardedFocus = -1, FamilyFocus = -1;
-    internal long LastForeground = -1, LastMedia = -1, BusySince = -1;
+    internal long LastForeground = -1, LastMedia = -1, BusySince = -1, RetryPackingAfter;
+    internal AdjustmentPause? RetryAfterRelease;
     internal uint HardFaults;
     internal double HardFaultsPerSec = double.NaN;
     private bool? nonRenderer;
@@ -426,9 +470,9 @@ internal sealed class JobRecord
 }
 
 /// <summary>Five-minute rolling reference points at 30 s intervals.</summary>
-internal sealed class PressureWatch
+internal sealed partial class PressureWatch
 {
-    private readonly record struct Reference(long Birth, long Bytes, int Handles);
+    private readonly record struct Reference(long Birth, long Bytes, int Handles, string Name);
     private sealed class Frame
     {
         internal long At = -1;
@@ -456,7 +500,7 @@ internal sealed class PressureWatch
             f.Pool = s.Pool;
             f.Rows.Clear();
             foreach (JobRecord r in all.Values)
-                f.Rows[r.Id] = new Reference(r.Birth, r.PrivateBytes, r.HandleCount);
+                f.Rows[r.Id] = new Reference(r.Birth, r.PrivateBytes, r.HandleCount, r.Name);
             next = (next + 1) % frames.Length;
         }
         Frame? baseline = null;

@@ -384,6 +384,18 @@ finally:
                 long fgBirth = book.All[s.ForegroundPid].Birth;
                 void AcquireTrial(long start)
                 {
+                    // A new strong trial needs a clean, independently observed baseline.
+                    // Confirm release early enough for pre-release frames to expire.
+                    Assert(!File.Exists(Path.Combine(folder, "stop")) && SceneClassifier.Foreground() == game.ForegroundPid,
+                        "Efficiency baseline interrupted by foreground change or test timeout");
+                    var settled = Timing(start - 7000);
+                    settled.ForegroundPid = game.ForegroundPid;
+                    settled.WorkerCores = game.WorkerCores;
+                    settled.PCore = 45;
+                    settled.PhiStutter = 0;
+                    book.RefreshActivity(settled, settled.ActivityStamp);
+                    trial.Tick(settled, book, settled.ActivityStamp, actual, "Synthetic settled game", false, true, false,
+                        ThermalStage.Normal, 2, 4, fgBirth, null);
                     for (int i = -2; i < 3; i++)
                     {
                         Assert(!File.Exists(Path.Combine(folder, "stop")) && SceneClassifier.Foreground() == game.ForegroundPid,
@@ -429,7 +441,7 @@ finally:
                     JobNative.Prepare(target, sets, t)?.Flags == JobChange.All && trained.Windows == 80,
                     "new playback during a live E-core trial releases stronger hints without adverse attribution");
                 game.MediaPlayback = false;
-                AcquireTrial(t + 80000);
+                AcquireTrial(t + 86000);
                 var replay = new List<JobLease>();
                 Assert(new LeaseStore(experiment).Load(replay) && replay.Count == 1 && replay[0].Pid == one &&
                     replay[0].Birth == target.Birth && replay[0].Path == target.ImagePath(), "single child recovery identity");
@@ -438,7 +450,7 @@ finally:
                 Check(JobNative.Restore(replay[0]) == JobResult.Ok &&
                     JobNative.RetargetCpuSets(trial.ActiveLeases[0], sets, trial.Save, out bool attempted) == JobResult.Manual &&
                     !attempted, "a manually restored default CPU set cannot be overwritten on the next retarget");
-                trial.ResetLearning(t + 82100);
+                trial.ResetLearning(t + 88100);
                 Check(trial.Count == 0 && trial.Learning.Model.Windows == 0 && JobNative.Prepare(target, sets, t)?.Flags == JobChange.All,
                     "reset during a live trial restores all owned fields and clears learned evidence");
                 book.Learning = null;

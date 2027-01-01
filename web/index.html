@@ -4,89 +4,196 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="color-scheme" content="dark light">
-<title>Pulse 4 · 性能控制台</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Crect width='40' height='40' rx='11' fill='%230e1927'/%3E%3Cpath d='M4 21h7l5-13 7 24 5-15 3 4h5' fill='none' stroke='%2351e1bc' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<title>Pulse · 监看</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20viewBox%3D%220%200%2032%2024%22%20aria-hidden%3D%22true%22%3E%3Cpath%20d%3D%22M2%2014H7L11%204H15L19%2020L23%2012H24%22%20fill%3D%22none%22%20stroke%3D%22%23922449%22%20stroke-width%3D%222.8%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22/%3E%3Ccircle%20cx%3D%2229%22%20cy%3D%2212%22%20r%3D%222.45%22%20fill%3D%22%23922449%22/%3E%3C/svg%3E">
 <link rel="stylesheet" href="/studio.css">
 <script src="/studio.js" defer></script>
 <script src="/charts.js" defer></script>
 <script src="/workshop.js" defer></script>
 <script src="/review.js" defer></script>
 <script src="/controls.js" defer></script>
+<script src="/measure.js" defer></script>
+<script src="/view.js" defer></script>
+<script src="/research.js" defer></script>
+<script src="/pairs.js" defer></script>
 </head>
 <body>
+<a class="skip-link" href="#workspace">跳到工作区</a>
 <header><div class="header-wrap">
-  <div class="brand"><svg width="35" height="35" viewBox="0 0 40 40" aria-hidden="true"><rect width="40" height="40" rx="12" fill="currentColor" opacity=".12"/><path d="M4 21h7l5-13 7 24 5-15 3 4h5" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/></svg>Pulse <span>4</span></div>
+  <div class="brand" aria-label="Pulse" role="img">
+    <svg viewBox="0 0 32 24" aria-hidden="true"><path d="M2 14H7L11 4H15L19 20L23 12H24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/><circle cx="29" cy="12" r="2.45" fill="currentColor"/></svg>
+    <svg class="word" viewBox="0 0 85 28" aria-hidden="true"><path d="M3 25V4H12C21 4 21 16 12 16H3 M24 10V19.6C24 26.5 36.5 26.5 36.5 17.4M36.5 10V24.8 M44 3V21Q44 24 47.5 24 M62.5 11.3C59.5 8.5 52 9.1 52 13.3C52 18.5 63.1 15.6 63.1 20.8C63.1 25 55.4 26.4 51.4 22.3 M69.2 17H81.6C81.6 6.8 68.6 7.3 68.6 17.2C68.6 25.1 76.2 26.6 81 22.7" fill="none" stroke="currentColor" stroke-width="3.75" stroke-linecap="butt" stroke-linejoin="round"/></svg>
+  </div>
   <nav aria-label="控制台">
-    <button data-tab="0" class="active" aria-current="page"><i data-icon="scope"></i>实时诊断</button>
-    <button data-tab="1"><i data-icon="hud"></i>悬浮条</button>
-    <button data-tab="2"><i data-icon="sliders"></i>调度设置</button>
-    <button data-tab="3"><i data-icon="history"></i>决策记录</button>
-    <button data-tab="4"><i data-icon="box"></i>版本更新</button>
+    <button data-tab="0" class="active" aria-current="page"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="square" stroke-width="1.65"><path d="M2 5H22M2 19H22M2 13H7L10 8L14 16L17 11H19"/><circle cx="22" cy="11" r=".9"/></svg><span>监看</span></button>
+    <button data-tab="1"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="square" stroke-width="1.65"><path d="M2 6H22V16H2ZM7 7V15M16 7V15M10 19H14M11 10H12V12H11"/></svg><span>悬浮条</span></button>
+    <button data-tab="2"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="square" stroke-width="1.65"><path d="M2 6H10M15 6H22M2 12H6M11 12H22M2 18H14M19 18H22M12 4V8M8 10V14M16 16V20"/></svg><span>调度</span></button>
+    <button data-tab="3"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="square" stroke-width="1.65"><path d="M7 4H21V20H7ZM3 7H8M3 12H8M3 17H8M12 9H17M12 14H15"/></svg><span>记录</span></button>
+    <button data-tab="4"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="square" stroke-width="1.65"><path d="M4 13V19H20V13M12 15V3M7 10L12 15L17 10"/></svg><span>更新</span></button>
   </nav>
-  <div class="status"><span class="lamp"></span><span id="state" role="status">连接中</span></div>
+  <div class="status"><span class="lamp"></span><span id="state" role="status">正在接收采样</span></div>
+  <div class="rail-tools">
+    <button class="rail-tool" id="cmdTrigger" type="button" title="快捷命令面板 (Ctrl+K)" aria-label="快捷命令面板" aria-haspopup="dialog"><svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5"/><path d="m13 13 4.2 4.2" stroke-linecap="round"/></svg><span>命令</span><kbd>Ctrl+K</kbd></button>
+    <button class="rail-tool" id="proToggle" type="button" title="切换专业性能研究视图" aria-label="切换专业性能研究视图" aria-pressed="false"><svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M2 10h3l2-5 3 10 2.5-6 1.5 3h4" stroke-linejoin="round" stroke-linecap="round"/></svg><span>研究</span></button>
+    <div class="appearance"><button class="paper" id="paper" aria-label="切换控制台明暗" title="切换控制台明暗，不改变悬浮条配色" aria-pressed="false"><svg viewBox="0 0 22 22" width="18" height="18" aria-hidden="true"><circle cx="11" cy="11" r="8.5" stroke="currentColor" stroke-width="1.6" fill="none"/><path d="M11 2.5a8.5 8.5 0 0 1 0 17z" fill="currentColor"/></svg><span>夜间</span></button>
+      <button id="followPaper" class="plain" aria-label="跟随系统明暗" title="跟随系统明暗" aria-pressed="false"><i data-icon="monitor"></i></button>
+    </div>
+  </div>
   <div class="save-actions">
-    <button id="discard" title="放弃未应用的修改" hidden><i data-icon="undo"></i>撤销</button>
+    <button id="draft" hidden aria-haspopup="dialog"></button>
+    <button id="discard" title="放弃未应用的修改" hidden>撤销</button>
     <button class="primary" id="save" disabled>已同步</button>
   </div>
 </div></header>
+<div id="notices">
 <div id="error" role="alert" hidden><span></span><button id="retry">重新连接</button></div>
 <div id="conflict" role="alert" hidden><span>托盘或其他窗口刚刚修改了配置。已保留这里的草稿。</span><button id="merge">合并修改</button><button id="reload">放弃草稿并载入</button></div>
-<main inert>
+</div>
+<main inert id="workspace" tabindex="-1">
 <section id="live">
   <div class="heading">
-    <div class="title"><h1>实时诊断</h1><span id="scene" class="badge"></span><span id="profileName" class="small"></span></div>
+    <div class="title"><h1 id="scene">正在取样</h1><span id="profileName" class="small"></span><span id="health" hidden></span></div>
     <div class="actions">
-      <button id="lastgame" title="查看最近一次前台游戏的帧时间与硬件负载"><i data-icon="game"></i>游戏回放</button>
-      <button id="saveChart" title="导出图表与选中读数为 PNG"><i data-icon="download"></i>导出图表</button>
-      <button id="pause" class="accent"><i data-icon="pause"></i>暂停查看</button>
+      <button id="measureKeys" title="查看鼠标与键盘操作" aria-label="查看鼠标与键盘操作" aria-haspopup="dialog"><svg viewBox="0 0 24 18" width="20" height="16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M1 2H23V16H1ZM4 6H6M9 6H11M13 6H15M18 6H20M4 9H6M9 9H11M13 9H15M18 9H20M7 12H17"/></svg></button>
+      <button id="lastgame" title="回看上次游戏的帧间隔与硬件负载"><i data-icon="history"></i>上次游戏</button>
+      <button id="exportCsv" aria-label="导出数据 CSV" title="导出当前曲线窗口的原始数值为 CSV"><i data-icon="table"></i>CSV</button>
+      <button id="saveChart" title="导出图表和读数为 PNG" aria-label="导出图表 PNG"><i data-icon="download"></i>PNG</button>
+      <button id="pause" class="accent" aria-keyshortcuts="Space"><i data-icon="pause"></i>定格</button>
     </div>
   </div>
-  <div id="health" class="notice" hidden></div>
+  <div id="alarm" role="status" hidden></div>
+  <section id="vitalStrip" aria-label="当前实时状态，定格时仍会更新">
+    <button type="button" id="vitalHealth" class="vital-card" data-vital="health" title="查看调度页与当前策略">
+      <span class="vital-label"><i data-icon="shield"></i>运行状态</span><i class="vital-next" data-icon="right"></i>
+      <strong class="vital-value">—</strong>
+      <small class="vital-sub">正在接收采样</small>
+    </button>
+    <button type="button" id="vitalCpu" class="vital-card" data-vital="cpu" title="查看处理器与温度趋势">
+      <span class="vital-label"><i data-icon="cpu"></i>处理器</span><svg class="spark" viewBox="0 0 80 26" aria-hidden="true"></svg>
+      <strong class="vital-value">—</strong>
+      <small class="vital-sub">—</small>
+    </button>
+    <button type="button" id="vitalGpu" class="vital-card" data-vital="gpu" title="查看显卡与画面流畅度">
+      <span class="vital-label"><i data-icon="gpu"></i>显卡</span><svg class="spark" viewBox="0 0 80 26" aria-hidden="true"></svg>
+      <strong class="vital-value">—</strong>
+      <small class="vital-sub">—</small>
+    </button>
+    <button type="button" id="vitalMem" class="vital-card" data-vital="memory" title="查看物理与提交内存余量">
+      <span class="vital-label"><i data-icon="memory"></i>物理可用</span><svg class="spark" viewBox="0 0 80 26" aria-hidden="true"></svg>
+      <strong class="vital-value">—</strong>
+      <small class="vital-sub">—</small>
+    </button>
+  </section>
+  <section id="proBrainPanel" class="pro-only" hidden aria-label="调度引擎实时遥测"></section>
   <div class="overview">
-    <div class="panel trend">
-      <div class="row">
-        <div class="segment" id="groups" aria-label="趋势分类"></div>
-        <select id="scale" aria-label="时间范围"><option value="fast">5 分钟 · 1 秒</option><option value="slow">25 分钟 · 5 秒</option></select>
+    <div class="trend">
+      <div class="row selectors">
+        <div class="segment" id="groups" role="group" aria-label="趋势分类"></div>
+        <div class="scales"><button id="followScene" type="button" aria-pressed="false" aria-label="按场景自动切换曲线"><i data-icon="auto"></i>自动</button><button id="customTracksBtn" aria-pressed="false" aria-haspopup="dialog" title="自定义 2–6 条任意指标同屏关联研究">自选曲线</button><button id="fitScale" aria-pressed="false" title="按每一行可见的最低、最高读数缩放纵轴">局部刻度</button>
+        <select id="scale" aria-label="时间范围"><option value="fast">5 分钟 · 每秒</option><option value="slow">25 分钟 · 5 秒均值</option></select></div>
       </div>
-      <div class="plot">
-        <div id="tracks"></div>
-        <div id="scope">
-          <canvas id="chart" tabindex="0" aria-label="各行独立纵轴。单击选点，方向键移动，Esc 返回实时"></canvas>
-          <canvas id="cursor" aria-hidden="true"></canvas>
-          <div id="tip" hidden></div>
+      <div class="recorder">
+        <div class="transport">
+          <span id="readMode">实时</span><time id="timestamp"></time>
+          <div class="steppers">
+            <button id="back" aria-label="上一个采样" title="上一个采样  ←"><i data-icon="left"></i></button>
+            <button id="forward" aria-label="下一个采样" title="下一个采样  →"><i data-icon="right"></i></button>
+          </div>
+          <button id="magnify" title="按 A、B 两点放大这段记录" hidden>放大区间</button>
+          <button id="reference" aria-pressed="false" title="把当前读数作为 A 点，再选 B 点查看变化量">两点比较</button>
+          <button id="compareNote" title="对调 A 点与 B 点" hidden></button>
+        </div>
+        <div id="eventReference" hidden>
+          <button id="eventJump" class="plain" title="定位到事件写入日志的时段"><time></time><span></span></button>
+          <span id="emptyTracks"></span>
+        </div>
+        <div class="plot">
+          <div id="tracks"></div>
+          <div id="scope">
+            <canvas id="chart" tabindex="0" aria-label="按时间对齐的多组读数。单击锁定，拖动或按方向键换点，空格定格，Esc 返回实时" aria-describedby="caption"></canvas>
+            <canvas id="cursor" aria-hidden="true"></canvas>
+            <div id="tip" hidden></div>
+          </div>
+          <div id="extrema"></div>
+        </div>
+        <div id="ribbon" hidden>
+          <span id="ribbonLabel">调度</span>
+          <div class="band"><canvas id="signals" aria-label="与上方曲线同秒的调度、预警和播放记录，单击选取时刻"></canvas><i id="needle" hidden></i></div>
+          <button id="nextEdge" class="plain" title="定位下一次状态改变">下一处<i data-icon="right"></i></button>
+        </div>
+        <div id="ribbonInfo" hidden></div>
+        <div id="ribbonLegend" class="pro-only" hidden aria-label="信号带颜色说明">
+          <span class="leg leg-act">动作 / 保护</span>
+          <span class="leg leg-check">核对 / 复核 / 迟到</span>
+          <span class="leg leg-media">播放 / 同屏保护</span>
+          <span class="leg leg-warn">中断 / 预警 / ≥95%</span>
+          <button id="decodeSignal" type="button" class="plain" title="查看所选时间的完整信号字" aria-haspopup="dialog">查看信号</button>
+        </div>
+        <div id="roomAtCursor" hidden>
+          <span></span><b></b><b></b>
+          <button class="plain" id="leastRoom" title="定位到提交余量最小的时刻"></button>
         </div>
       </div>
-      <div class="plot-footer"><span id="caption"></span><time id="timestamp"></time></div>
-      <div id="axis" class="small"></div>
-    </div>
-    <aside class="panel decision">
-      <div class="row"><h2><i data-icon="brain"></i>智能调度</h2><button class="plain" data-open="3">看记录<i data-icon="arrow"></i></button></div>
-      <div id="analysis">
-        <div class="row"><strong id="intent">正在读取</strong><span id="authority" class="badge"></span></div>
-        <p id="why"></p>
+      <div id="windowSummary" hidden>
+        <div class="window-reading"><i data-icon="inspect"></i><div><b id="momentTitle"></b><span id="momentDetail"></span></div></div>
+        <div class="window-actions">
+          <button id="inspectMoment" class="plain" type="button">定位</button>
+          <button id="recentWindow" type="button" title="选中曲线最后 30 秒，只回看采样，不调整进程">回看 30 秒</button>
+          <button id="goInterval" class="plain" type="button" hidden>查看统计<i data-icon="down"></i></button>
+        </div>
       </div>
-      <div id="cores" aria-label="逻辑处理器当前负载"></div>
+      <div class="plot-footer small"><span id="caption"></span><span id="axis"></span></div>
+    </div>
+    <div id="interval" hidden tabindex="-1"></div>
+    <div id="archiveNote" class="panel" hidden></div>
+    <aside class="decision">
+      <div class="row section-cap"><h2>本机调度<span class="now-mark">实时</span></h2><button class="plain" data-open="3">记录<i data-icon="arrow"></i></button></div>
+      <div id="analysis">
+        <div class="row"><strong id="intent">正在读取</strong><span id="authority"></span></div>
+        <p id="why"></p>
+        <div id="evidenceTime" hidden><div><i></i></div><span></span></div>
+      </div>
+      <div class="processors">
+        <div id="cores" aria-label="各逻辑处理器的实时负载"></div>
+        <div id="coreRead" hidden><span></span><button id="followCore" class="plain" type="button">跟踪此核</button></div>
+      </div>
       <div id="aetherStrip"></div>
-      <div id="learning"><div class="row"><b id="stage">学习进度</b><span id="learnedCount" class="small"></span></div><p id="outcome"></p><p id="target"></p>
+      <div id="thermalLine">
+        <div class="row"><span>CPU 封装温度　<strong></strong></span><span></span></div>
+        <div class="small"></div>
+      </div>
+      <div id="learning"><div class="row"><b id="stage"></b><span id="learnedCount" class="small"></span></div>
+        <dl id="windows" aria-label="本机模型保留的有效样本段数"><div><dt>自然观测</dt><dd id="observed">—</dd></div><div><dt>轻度让路</dt><dd id="yielded">—</dd></div><div><dt>移至能效核</dt><dd id="packed">—</dd></div></dl>
+        <p id="outcome"></p>
         <div id="playback" hidden>
-          <div class="row"><b>播放活动 · 实时</b><span id="mediaPid" class="small"></span></div>
+          <div class="row"><b>播放活动</b><span id="mediaPid" class="small"></span></div>
           <p id="playEvidence"></p><p id="audioStats" class="small"></p>
         </div>
       </div>
       <div class="response">
-        <button id="report" data-report title="撤回让路，暂停 30 分钟，并记录反馈"><i data-icon="pulse"></i>刚才卡了</button>
-        <button id="protect" data-protect disabled title="当前没有可豁免的调度对象"><i data-icon="shield"></i>豁免目标</button>
+        <div class="row protect-line"><span id="target"></span><button id="protect" class="plain" data-protect disabled>豁免 30 天</button></div>
+        <button id="report" data-report aria-describedby="reportHint" title="从现在往前记录 15 秒，撤回让路并暂停 30 分钟">刚才卡了<i data-icon="arrow"></i></button>
+        <p id="reportHint">记录点击前 15 秒，撤回让路并暂停 30 分钟。</p><button id="seeFeedback" hidden class="plain" data-open="3">查看刚才的记录<i data-icon="arrow"></i></button>
       </div>
     </aside>
   </div>
-  <div id="archiveNote" class="panel" hidden></div>
+  <section id="memoryRoom" aria-label="实时内存余量">
+    <div class="room-title"><h2>当前内存余量</h2></div>
+    <button data-room="physical" title="查看物理内存曲线与明细"><span>物理可用</span><b>—</b><div class="meter"><i></i></div></button>
+    <button data-room="commit" title="查看内存提交曲线与明细"><span>距提交上限</span><b>—</b><div class="meter"><i></i></div></button>
+    <div class="room-actions">
+      <button class="plain" id="memoryNote" aria-haspopup="dialog">为什么不同</button>
+      <button class="plain" id="byProgram" aria-haspopup="dialog">按程序看<i data-icon="right"></i></button>
+    </div>
+    <p id="roomHint" hidden></p>
+  </section>
   <div class="columns">
-    <div class="panel detail-panel">
-      <div class="row"><h2 id="detailTitle">当前指标明细</h2><select aria-label="指标分类" id="domain"></select></div>
+    <div class="detail-panel">
+      <div class="row"><h2 id="detailTitle">读数</h2><select aria-label="指标分类" id="domain"></select></div>
       <div id="detail"></div><div id="hist" hidden></div>
     </div>
-    <div class="panel event-panel">
-      <div class="row"><h2><i data-icon="activity"></i>系统事件</h2><span class="small">近 7 天 · 最多 64 条</span></div>
+    <div class="event-panel">
+      <div class="row"><h2>系统事件</h2><span class="small">近 7 天 · 最多 64 条</span></div>
       <div class="events" id="events"></div>
     </div>
   </div>
@@ -98,63 +205,67 @@
     <div class="title"><h1>悬浮条</h1><span class="small" id="layoutStatus"></span></div>
     <div class="segment" id="profiles" aria-label="布局"></div>
   </div>
-  <div class="panel designer">
+  <div class="designer">
     <div class="row">
       <div id="themes" aria-label="主题"></div>
       <div class="actions">
-        <button id="useProfile"><i data-icon="pin"></i>固定使用此布局</button>
+        <button id="useProfile"><i data-icon="pin"></i>始终用这套布局</button>
         <button id="savePreview"><i data-icon="download"></i>导出预览</button>
       </div>
     </div>
     <div class="preview-stage">
-      <div class="row"><span>矢量预览</span><span id="width"></span></div>
+      <div class="row"><b>悬浮条预览</b><span id="width"></span></div>
       <div id="capsule"></div>
       <div id="preview" role="group" aria-label="展开预览，可拖动组件排序"></div>
-      <div id="hint">点击组件编辑，拖动可调整顺序</div>
+      <div id="hint">选择读数或拖动排序</div>
     </div>
     <div class="form" id="materials"></div>
   </div>
   <div class="columns">
     <div class="panel">
-      <div class="row"><h2>组件编排 <span id="slotCount" class="small"></span></h2><button id="add"><i data-icon="plus"></i>添加组件</button></div>
-      <div id="slots"></div>
+      <div class="row"><h2>显示项目 <span id="slotCount" class="small"></span></h2><button id="add"><i data-icon="plus"></i>添加读数</button></div>
+      <div class="slot-head"><span>次序</span><span>读数</span><span>显示方式</span></div><div id="slots"></div>
     </div>
     <div class="settings-stack">
-      <div class="panel"><h2>布局与交互</h2><div id="layout"></div></div>
+      <div class="panel"><h2>位置与操作</h2><div id="layout"></div></div>
       <div class="panel"><h2>网络探测</h2><div id="probes"></div></div>
     </div>
   </div>
 </section>
 
 <section hidden id="rules">
-  <div class="heading"><div class="title"><h1>调度设置</h1><span id="policyMode" class="badge"></span></div>
-    <button id="newRule"><i data-icon="plus"></i>添加自定义规则</button></div>
+  <div class="heading"><div class="title"><h1>调度</h1><span id="policyMode" class="badge"></span></div>
+    <div class="actions"><button id="tryRules" aria-haspopup="dialog" title="用最近 300 次采样试算，不改变现有配置">试算规则</button><button id="newRule"><i data-icon="plus"></i>添加规则</button></div></div>
   <div id="policy"></div>
-  <div class="section-title"><h2>自定义规则</h2><span class="small">新规则默认仅模拟</span></div>
+  <div class="section-title"><h2>自定义规则</h2><span class="small">新规则默认模拟，应用后才开始记录</span></div>
   <div id="flows"></div>
-  <div class="section-title"><h2>温控保护</h2><span class="small">温度源失联时只观察</span></div>
+  <div class="section-title"><h2>温控保护</h2><span id="tempSource" class="small"></span></div>
   <div id="stages" class="panel"></div>
-  <div class="section-title"><h2>本机学习记录</h2></div>
+  <div class="section-title"><h2>本机学习记录</h2><span class="small">执行状态　<span id="guardMode"></span></span></div>
   <div class="panel row reset">
-    <div><b>从头积累调度经验</b>
-      <p class="text">清除自动学习的模型、性能基线和收益记录，保留你的设置、豁免名单、安全限制和恢复记录。此操作无法撤销。</p></div>
+    <div><b>重新积累样本</b>
+      <p class="text">清除性能基线和收益记录，保留设置、豁免名单、负反馈和安全限制。清除后无法撤销。</p></div>
     <button id="resetLearning">重置学习记录</button>
   </div>
 </section>
 
 <section hidden id="audit">
   <div class="heading">
-    <div class="title"><h1>决策记录</h1><span class="small" id="auditSummary"></span></div>
-    <div class="actions"><button id="undo">撤销让路并暂停 30 分钟</button><button id="refresh"><i data-icon="refresh"></i>刷新</button></div>
+    <div class="title"><h1>记录</h1><span class="small" id="auditSummary"></span></div>
+    <div class="actions"><button id="jumpLog" type="button"><i data-icon="search"></i>查明细</button><button id="undo">撤销让路并暂停 30 分钟</button><button id="refresh"><i data-icon="refresh"></i>刷新</button></div>
   </div>
-  <div class="panel log-summary"><div id="reason"></div><div class="actions">
-    <button data-report><i data-icon="pulse"></i>刚才卡了</button>
-    <button data-protect disabled><i data-icon="shield"></i>豁免目标</button>
-  </div></div>
+  <div class="panel log-summary"><div id="reason"></div><div class="log-operations"><div class="actions">
+    <button data-report aria-describedby="auditReportHint" title="从现在往前记录 15 秒，撤回让路并暂停 30 分钟">刚才卡了</button>
+    <button data-protect disabled>豁免 30 天</button>
+  </div><p id="auditReportHint" class="small">点「刚才卡了」记录前 15 秒，撤回让路并暂停 30 分钟。</p></div></div>
   <section id="review" class="panel" aria-labelledby="reviewTitle" hidden>
     <div class="row">
-      <h2 id="reviewTitle"><i data-icon="pulse"></i>卡顿时段回看</h2>
-      <select id="reviewPick" aria-label="选择卡顿反馈时间"></select>
+      <h2 id="reviewTitle">卡顿回看</h2>
+      <div class="actions review-actions">
+        <button id="latestReview" class="plain" type="button" hidden>查看最近反馈</button>
+        <select id="reviewPick" aria-label="选择卡顿反馈时间"></select>
+        <button id="reviewCsv" type="button" title="导出本次反馈前 15 秒的采样，不含进程名"><i data-icon="table"></i>采样 CSV</button>
+      </div>
     </div>
     <div class="review-peaks" id="reviewPeaks"></div>
     <div class="review-layout">
@@ -165,21 +276,45 @@
       </div>
       <div class="review-side">
         <div class="row"><b id="reviewAt"></b><span class="small" id="reviewIndex"></span></div>
-        <input type="range" id="reviewSample" aria-label="回看采样时刻" min="0" max="1" step="1" aria-describedby="reviewGuide">
+        <div class="small" id="reviewGapAt" aria-live="polite" hidden></div>
+        <div class="review-scrub">
+          <button id="reviewPrev" type="button" aria-label="回看上一个采样"><i data-icon="left"></i></button>
+          <input type="range" id="reviewSample" aria-label="回看采样时刻" min="0" max="1" step="1" aria-describedby="reviewGuide">
+          <button id="reviewNext" type="button" aria-label="回看下一个采样"><i data-icon="right"></i></button>
+        </div>
         <div id="reviewReadout" aria-live="polite" aria-atomic="true"></div>
       </div>
     </div>
     <p class="small" id="reviewNotice"></p>
   </section>
-  <div class="panel" id="log"></div>
+  <div class="log-tools">
+    <h2>调度明细</h2>
+    <select id="auditPeriod" aria-label="筛选记录时段">
+      <option value="0">全部时段</option><option value="5">近 5 分钟</option>
+      <option value="30">近 30 分钟</option><option value="1440">近 24 小时</option>
+    </select>
+    <select id="auditScene" aria-label="筛选记录场景"><option value="">全部场景</option></select>
+    <select id="filter" aria-label="筛选调度记录">
+      <option value="all">全部记录</option><option value="focus">排除场景切换</option>
+      <option value="targets">有目标程序</option><option value="mem">内存</option>
+      <option value="manual">手动操作与反馈</option><option value="dry">模拟</option>
+    </select>
+    <input type="search" id="search" placeholder="程序、动作、原因 · 空格组合" aria-label="搜索调度记录" maxlength="120">
+    <span id="matchCount" role="status"></span><button id="clearFilter" hidden>清除条件</button>
+  </div>
+  <div class="audit-options">
+    <div id="auditPills" class="audit-pills" role="group" aria-label="快速筛选记录类型" hidden></div>
+    <label class="inline-check" title="未选中时只复制时间、分类和数值。勾选后摘要可能包含程序名称与诊断原文。"><input type="checkbox" id="includeEvidence">复制时包含程序名和原文</label>
+  </div>
+  <div id="log"></div><p id="noMatch" class="empty" hidden>没有符合条件的记录。</p>
 </section>
 
 <section hidden id="updates">
-  <div class="heading"><div class="title"><h1>版本更新</h1><span class="small">通过 GitHub Releases 检查新版本</span></div></div>
+  <div class="heading"><div class="title"><h1>更新</h1><span class="small">仅在你检查时连接 GitHub</span></div></div>
   <div class="panel release">
-    <div class="release-mark"><i data-icon="pulse"></i></div>
+
     <div>
-      <div class="title"><h2>Pulse</h2><span id="currentVersion" class="badge">读取版本中</span></div>
+      <div class="title"><h2>Pulse</h2><span id="currentVersion" class="badge">读取版本中</span><span id="newVersion" hidden></span></div>
       <p id="updateMessage" role="status"></p>
     </div>
     <div class="actions">
@@ -190,19 +325,197 @@
     </div>
     <div id="downloadStatus" hidden><progress id="progress" max="100"></progress><span></span></div>
   </div>
-  <div class="panel changes">
+  <div class="panel changes" id="releaseSheet">
     <div class="row"><h2 id="releaseTitle">版本说明</h2>
       <a id="releaseLink" target="_blank" rel="noopener noreferrer" hidden>在 GitHub 查看<i data-icon="external"></i></a>
     </div>
     <div id="releaseNotes" class="text"></div>
   </div>
+  <section id="edition" class="panel">
+    <div class="row"><h2>这一版怎么用</h2><span class="small">本机操作</span></div>
+    <button data-open="0" class="tour">
+      <svg viewBox="0 0 96 36" aria-hidden="true"><path d="M1 29H95M1 14L9 17L16 13L20 20L26 6L30 14L42 12L51 19L60 19L67 11L79 19L86 13L94 16"/><path class="key" d="M26 1V34M67 1V34"/></svg>
+      <span><b>截取一段负载</b><small>点「回看 30 秒」查看最近采样。按住 Shift 拖动可自定区间，打开「研究」对比基线。</small></span><i data-icon="arrow"></i>
+    </button>
+    <button data-open="1" class="tour">
+      <svg viewBox="0 0 96 36" aria-hidden="true"><path d="M1 4H95V32H1ZM34 4V32M64 4V32M8 21H24M41 21H57M71 21H87"/><path class="key" d="M8 15H20M41 15H48M71 15H86"/></svg>
+      <span><b>排一条自己的悬浮条</b><small>套用布局、拖动读数换位，和已保存布局并排比较。桌面上用中键点读数可看走势。</small></span><i data-icon="arrow"></i>
+    </button>
+    <button id="tourTrial" class="tour">
+      <svg viewBox="0 0 96 36" aria-hidden="true"><path d="M1 30L10 22L16 26L24 22L32 7L53 7L63 14L76 29L95 22"/><path class="key" d="M1 12H95M1 24H95" stroke-dasharray="5 3"/></svg>
+      <span><b>先试算一次</b><small>拿刚才的采样试阈值。关闭试算就回到原设置。</small></span><i data-icon="arrow"></i>
+    </button>
+  </section>
 </section>
 </main>
 
 <div id="toast" role="status" hidden></div>
-<dialog id="confirm">
+<dialog id="copyFallback" closedby="any" aria-labelledby="copyTitle">
+  <div class="row"><h2 id="copyTitle">复制诊断摘要</h2><form method="dialog"><button>关闭</button></form></div>
+  <p class="small">浏览器无法写入剪贴板。可按 Ctrl+C 复制已选中的文字。</p>
+  <textarea readonly id="copyText" aria-label="可手动复制的诊断摘要" rows="7" spellcheck="false"></textarea>
+</dialog>
+<dialog id="pairInspector" closedby="any" aria-labelledby="pairTitle" aria-describedby="pairRange">
+  <div class="row"><h2 id="pairTitle">配对散点图</h2><form method="dialog"><button autofocus>关闭</button></form></div>
+  <div id="pairRange" class="small"></div>
+  <div class="pair-body">
+    <div class="pair-plot">
+      <div class="pair-axis"><b id="pairYName"></b><span class="pair-legend">早 <i></i> 晚</span></div>
+      <svg id="pairPlot" role="img" aria-label="选区内两个通道的有效配对，点选散点查看采样" xmlns="http://www.w3.org/2000/svg"></svg>
+      <b id="pairXName" class="pair-axis"></b>
+      <div class="pair-slider">
+        <button type="button" id="pairPrev" title="上一个有效配对" aria-label="上一个有效配对"><i data-icon="left"></i></button>
+        <input id="pairStep" type="range" min="0" step="1" aria-label="按时间选择有效配对">
+        <button type="button" id="pairNext" title="下一个有效配对" aria-label="下一个有效配对"><i data-icon="right"></i></button>
+        <span id="pairIndex"></span>
+      </div>
+    </div>
+    <div class="pair-panel">
+      <div id="pairReading">
+        <b id="pairClock"></b>
+        <div class="pair-point"><span><b>X</b> <span id="pairX"></span></span><time id="pairXTime"></time></div>
+        <div class="pair-point"><span><b>Y</b> <span id="pairY"></span></span><time id="pairYTime"></time></div>
+      </div>
+      <dl class="pair-r">
+        <div><dt>全部配对 r</dt><dd id="pairAll"></dd></div>
+        <div><dt>去掉此点后 r</dt><dd id="pairLess"></dd></div>
+      </dl>
+      <div id="pairReason" class="small"></div>
+      <span class="sr-only" id="pairAnnounce" role="status" aria-atomic="true"></span>
+      <button id="pairSensitive" type="button">定位最大变化</button>
+      <button id="pairUndefined" type="button" hidden></button>
+    </div>
+  </div>
+  <p id="pairHint" class="small"></p>
+  <div class="pair-actions">
+    <button type="button" id="pairExport"><i data-icon="download"></i>配对 CSV</button>
+    <button type="button" class="primary" id="pairJump">把 B 移到此处<i data-icon="arrow"></i></button>
+  </div>
+</dialog>
+<dialog id="signalDetails" closedby="any" aria-labelledby="signalTitle">
+  <div class="row"><h2 id="signalTitle">信号解读</h2><form method="dialog"><button autofocus>关闭</button></form></div>
+  <div id="signalTimestamp"></div><b id="signalContext"></b>
+  <div id="signalGrid"></div>
+  <p id="signalNote" class="small"></p>
+</dialog>
+<dialog id="telemetryHelp" closedby="any" aria-labelledby="telemetryTitle">
+  <div class="row"><h2 id="telemetryTitle">怎样读引擎遥测</h2><form method="dialog"><button autofocus>关闭</button></form></div>
+  <dl class="definitions">
+    <div><dt>帧间隔与尾延迟</dt><dd>P50 是帧间隔的中位数。P99 表示约 99% 的帧间隔没有超过这个值。尾延迟比为 P99 ÷ P50，越大说明慢帧和典型帧的差距越大。</dd></div>
+    <div><dt>Φ 卡顿程度</dt><dd>阈值取 16.67 ms 和 2.5 倍 P50 中的较大值。把各帧超出阈值的时长平方求和，再除以所有帧间隔的平方和，即得 Φ。连续窗口可能重叠，Φ 不能相加当作卡顿次数。</dd></div>
+    <div><dt>SPRT 对数似然比</dt><dd>核验时用独立的有效帧块逐步判断是否退化，最多核对 47 块。ln Λ 是累计对数似然比，正值倾向退化。进度和批次风险都不能当作性能收益率。</dd></div>
+    <div><dt>提交变化与逻辑处理器</dt><dd>将平滑后的提交比例变化换算为每秒的 MiB。正数表示增长。未停放的逻辑处理器也可能处于空闲状态。</dd></div>
+  </dl>
+  <p class="small">引擎遥测跟随当前采样。回看历史请读图下的状态带和区间统计。</p>
+</dialog>
+<dialog id="shortcuts" closedby="any" aria-labelledby="keyTitle">
+  <div class="row"><h2 id="keyTitle">读图操作</h2><form method="dialog"><button autofocus>关闭</button></form></div>
+  <dl class="keys">
+    <div><dt>指向曲线</dt><dd>同时读各行的值</dd></div>
+    <div><dt>单击或拖动</dt><dd>定格在这一秒</dd></div>
+    <div><dt>Shift ＋ 拖动</dt><dd>标出 A、B 两点，统计选区</dd></div>
+    <div><dt>回看 30 秒</dt><dd>从图中末尾向前选区，保留原调度状态</dd></div>
+    <div><dt>Ctrl ＋ 滚轮</dt><dd>在曲线上以指针为中心缩放时间范围</dd></div>
+    <div><dt>←　→</dt><dd>定格后逐点移动，按住 Shift 每次移 10 点</dd></div>
+    <div><dt>Home　End</dt><dd>光标在图内时，到达开头或末尾</dd></div>
+    <div><dt>空格</dt><dd>光标在图内时定格或恢复</dd></div>
+    <div><dt>Esc</dt><dd>回到实时采样</dd></div>
+    <div><dt>自动</dt><dd>按稳定场景切换曲线。选择分组后改为手动</dd></div>
+    <div><dt>Ctrl ＋ K</dt><dd>打开快捷命令面板</dd></div>
+    <div><dt>Ctrl ＋ S</dt><dd>应用设置草稿</dd></div>
+  </dl>
+</dialog>
+<dialog id="charge" closedby="any" aria-labelledby="chargeTitle">
+  <div class="row"><h2 id="chargeTitle">内存占用</h2><form method="dialog"><button autofocus>关闭</button></form></div>
+  <section id="chargeMachine" aria-label="整机内存统计" hidden>
+    <dl id="chargeTotals"></dl>
+    <details id="machineDetails">
+      <summary>核对系统计数<span></span></summary>
+      <dl></dl>
+      <p class="small">WSL 已计入会话 0 和全部进程。差额扣除共享后仍有未分项的系统开销。内核池、页表等仅供对照，不能直接相加。</p>
+    </details>
+  </section>
+  <div id="chargeCare" hidden></div>
+  <details id="chargeMatch" hidden>
+    <summary><span></span><time></time></summary>
+    <dl></dl>
+    <p class="small" hidden></p>
+    <p class="small">只累计相邻两次可靠的前台采样都低于介入线的间隔。记录保留到最后一次前台采样后 30 分钟。</p>
+  </details>
+  <div id="chargeRead" class="row"><strong></strong><time></time></div>
+  <div id="chargeTable" hidden>
+    <div id="chargePeriod"></div>
+    <table>
+      <thead><tr><th scope="col">程序名</th><th scope="col">进程</th>
+        <th scope="col" aria-sort="descending"><button data-rank="miB" aria-label="按私有提交排序"><span>私有</span>提交</button></th>
+        <th scope="col"><button data-rank="residentMiB" aria-label="按私有驻留排序"><span>私有</span>驻留</button></th>
+        <th scope="col"><button data-rank="change" aria-label="按私有提交净增排序"><span>提交</span>净增</button></th></tr></thead>
+      <tbody></tbody>
+    </table>
+    <p id="chargeGuide" class="small"></p>
+  </div>
+  <p id="chargeStatus" role="status"></p>
+  <p class="charge-help">提交看系统承诺给进程的内存，驻留看当前独占的物理内存。同名进程合并，启动和退出都会影响净增。</p>
+  <div class="row charge-foot"><span class="small">此表只读，不结束程序。</span><button id="refreshCharge"><i data-icon="refresh"></i>重新取样</button></div>
+</dialog>
+<dialog id="memoryHelp" closedby="any" aria-labelledby="memoryTitle">
+  <div class="row"><h2 id="memoryTitle">两种余量</h2><form method="dialog"><button autofocus>关闭</button></form></div>
+  <div id="memoryFigures"></div>
+  <p>物理可用内存是系统能立即分配给程序的内存。已提交的内存还包括系统承诺提供、此刻不必全部驻留在物理内存里的部分。</p>
+  <p>提交上限会随页面文件变化。即使物理内存还有空余，接近上限时，新的内存请求也可能失败。降低闲置程序的内存优先级无法直接减少已提交量。</p>
+  <button id="goMemory">查看内存曲线<i data-icon="arrow"></i></button>
+</dialog>
+<dialog id="trial" closedby="any" aria-labelledby="trialTitle">
+  <div class="row"><h2 id="trialTitle">试算规则</h2><form method="dialog"><button autofocus>关闭</button></form></div>
+  <p class="small" id="trialHint">用最近 300 次采样从头计时。只计算触发和解除，不调整进程或电源。</p>
+  <div id="trialFields"></div>
+  <div class="trial-view">
+    <div id="trialRead" class="row" role="status"></div>
+    <canvas id="trialChart" tabindex="0" aria-label="试算曲线，方向键逐点查看"></canvas>
+    <div id="trialCursor" class="small"></div>
+  </div>
+  <div id="trialSummary"></div>
+  <div class="trial-actions actions">
+    <button id="refreshTrial"><i data-icon="refresh"></i>重新取样</button><button id="useTrial" class="primary">写入草稿</button>
+  </div>
+</dialog>
+<dialog id="changeset" closedby="any" aria-labelledby="changeTitle">
+  <div class="row"><h2 id="changeTitle">未应用的修改</h2><form method="dialog"><button autofocus>返回</button></form></div>
+  <div id="edits"></div>
+</dialog>
+<dialog id="confirm" aria-labelledby="title" aria-describedby="prompt">
   <h2 id="title">确认修改</h2><p id="prompt"></p>
   <form method="dialog"><button value="cancel" autofocus>取消</button><button class="primary" value="yes">确认应用</button></form>
+</dialog>
+<dialog id="commandPalette" closedby="any" aria-labelledby="cmdTitle">
+  <div class="row cmd-head">
+    <h2 id="cmdTitle" class="sr-only">快捷命令面板</h2>
+    <i data-icon="search"></i><input id="cmdInput" type="search" role="combobox" aria-expanded="true" aria-controls="cmdList" aria-autocomplete="list" placeholder="查找操作、页面或指标" aria-label="搜索命令" autocomplete="off" spellcheck="false" autofocus>
+    <form method="dialog"><button type="submit" class="plain cmd-esc">Esc</button></form>
+  </div>
+  <div id="cmdList" role="listbox" aria-label="可用命令"></div>
+  <div class="cmd-foot small"><span>↑↓ 选择</span><span>Enter 执行</span><span>Esc 关闭</span><span id="cmdCount" role="status"></span></div>
+</dialog>
+<dialog id="customTracks" closedby="any" aria-labelledby="customTracksTitle">
+  <div class="row">
+    <h2 id="customTracksTitle">自选研究曲线</h2>
+    <form method="dialog"><button type="submit">关闭</button></form>
+  </div>
+  <div class="picker-tools">
+    <label class="metric-search"><i data-icon="search"></i><input id="metricSearch" type="search" placeholder="搜索名称、单位或指标 ID" aria-label="查找指标" autocomplete="off" autofocus></label>
+    <label class="inline-check"><input id="onlyAvailable" type="checkbox">仅看有读数的指标</label>
+  </div>
+  <div class="preset-chips" id="customPresetRow" role="group" aria-label="常用研究组合"></div>
+  <div class="chosen-head"><b>显示顺序</b><span class="small" id="customCount" role="status"></span><button type="button" id="clearTracks" class="plain">清空</button></div>
+  <div id="chosenTracks" role="group" aria-label="已选曲线，Alt 加左右键调整顺序"></div>
+  <div id="customMetricPicker" tabindex="0" role="region" aria-label="可选指标"></div>
+  <div class="row custom-foot">
+    <label class="inline-check"><input id="rememberTracks" type="checkbox">下次打开沿用这组曲线</label>
+    <div class="actions">
+      <button type="button" id="resetCustomTracks">恢复标准分组</button>
+      <button type="button" id="applyCustomTracks" class="primary">应用自选曲线</button>
+    </div>
+  </div>
 </dialog>
 </body>
 </html>

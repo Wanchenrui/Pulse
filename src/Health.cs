@@ -20,6 +20,14 @@ using System.Globalization; using System.Runtime.InteropServices; namespace Puls
         internal Result(Signal s,string t,double stamp=0){signal=s;state=t;at=stamp;}
     }
     internal static string N(double d){return double.IsNaN(d)||double.IsInfinity(d)?"--":d.ToString("0.##",CI);}
+    internal static string HeadroomText(double gib, bool small = false)
+    {
+        if (!double.IsFinite(gib) || gib < 0) return "—";
+        double mib = gib * 1024;
+        if (mib < 1) return "<1 MiB";
+        if (gib < 1 || small && mib < 9999.5) return N(Math.Floor(mib + .5)) + " MiB";
+        return N(gib) + " GiB";
+    }
     internal sealed class Engine {
         internal readonly Queue<Data> samples=new Queue<Data>();
         readonly Dictionary<string,double> started=new Dictionary<string,double>();
@@ -30,6 +38,7 @@ using System.Globalization; using System.Runtime.InteropServices; namespace Puls
         internal int seen; internal string lastEvent="--";
         internal double lastTick=-1; bool lastLocked; double release=-1; Signal held=null;
         Signal best; internal string trend="--";
+        internal readonly CommitTrend projection=new();
         internal static bool Storage(string src){
             return src=="disk"||src=="stornvme"||src=="storahci"||src=="storport"||src=="microsoft-windows-storport"||
               src=="microsoft-windows-storagemanagement"||src.StartsWith("iastor",StringComparison.Ordinal);
@@ -110,7 +119,7 @@ using System.Globalization; using System.Runtime.InteropServices; namespace Puls
             // PDH legitimately has no response time when no transfers finished.
             bool latency=x.MissingLatency;
             if(Sustained("sensors",!x.fresh,12,t))Add(1,"温度未更新","未收到新传感器数据，温度预警暂不可用");
-            if(Sustained("cpuMissing",hadCpuTemperature&&cpu,8,t))Add(1,"CPU未更新","CPU 温度或传感器身份缺失，请核对 HWiNFO 及温控状态");
+            if(Sustained("cpuMissing",hadCpuTemperature&&cpu,8,t))Add(1,"CPU未更新","CPU 封装温度中断，可在监看页查看传感器状态");
             if(Sustained("gpuMissing",hadGpuTemperature&&gpu,12,t))Add(1,"GPU未更新","GPU 温度未接入，显卡高温预警受限");
             if(Sustained("vramMissing",hadVramTemperature&&vram,12,t))Add(1,"显存未更新","显存结温暂不可用，显存高温预警受限");
             if(Sustained("memoryMissing",memory,6,t))Add(1,"内存未更新","系统内存数据暂不可用");
@@ -154,30 +163,31 @@ using System.Globalization; using System.Runtime.InteropServices; namespace Puls
             Temp(("ssdHot","ssdWarm"),x.disk1,x.ssd,60,65,72,t);
             Disk(("sysStall","sysSevere","sysSlow","sysBusy"),x.disk0,x.ms0,x.q0,x.ops0,t);
             Disk(("ssdStall","ssdSevere","ssdSlow","ssdBusy"),x.disk1,x.ms1,x.q1,x.ops1,t);
+            string Headroom() => "已提交 "+N(x.commit)+"%"+(x.limit>0 && x.used>=0 ? "，距提交上限 "+HeadroomText(Math.Max(0,x.limit-x.used),x.commit>=97):"")
+                +"，物理可用 "+HeadroomText(x.available);
             if(x.commit>=97 || (x.limit>0&&x.limit-x.used<=0.50) || x.available<=0.35)
-                Add(3,"内存告急","提交 "+N(x.commit)+"% · 可用 "+N(x.available)+" GiB，立即保存并降低内存占用");
+                Add(3,"内存告急",Headroom()+"。请立即保存工作，降低内存占用");
             if(Sustained("commitWarning",x.commit>=90||x.available<=1,6,t))
-                Add(2,"内存紧张","提交 "+N(x.commit)+"% · 可用 "+N(x.available)+" GiB，先关闭不用的大型应用");
-            if(Sustained("commitAdvisory",x.commit>=83||x.available<=2,10,t))Add(1,"内存偏高","提交 "+N(x.commit)+"% · 可用 "+N(x.available)+" GiB");
+                Add(2,"内存紧张",Headroom()+"。可关闭闲置的大型应用");
+            if(Sustained("commitAdvisory",x.commit>=83||x.available<=2,10,t))Add(1,"内存偏高",Headroom());
             if(Sustained("dpc2",x.dpc>=20,10,t))Add(2,"驱动负载","内核延迟过程调用持续占用 "+N(x.dpc)+"%，停止高负载并观察");
             if(Sustained("dpc1",x.dpc>=8,20,t))Add(1,"驱动负载","延迟过程调用占用偏高，若伴有卡顿请检查驱动");
-            Data prev=null,mid=null,longAgo=null,hotAgo=null;
+            Data mid=null,longAgo=null,hotAgo=null;
             foreach(Data y in samples) {
                 double age=t-y.at;
                 if(age>=295)longAgo=y;
-                if(age>=45)prev=y;
                 if(age>=20)mid=y;
                 if(age>=12)hotAgo=y;
             }
-            if(prev!=null && mid!=null && x.limit>0 && Math.Abs(x.limit-prev.limit)<0.2 && x.used>mid.used && mid.used>prev.used) {
-                double speed=Math.Min((x.used-mid.used)/(t-mid.at),(mid.used-prev.used)/(mid.at-prev.at));
-                if(speed>0.008 && x.commit>=65){
-                    double seconds=(x.limit*0.95-x.used)/speed;
-                    if(seconds>0 && seconds<600){
-                        trend=Math.Ceiling(seconds).ToString(CI);
-                        if(seconds<90 && x.commit>=85)Add(2,"提交量预计偏高","按近期增长趋势约 "+trend+" 秒到提交上限的 95%，先保存工作");
-                        else if(seconds<180 && x.commit>=80)Add(1,"提交量上升","按近期趋势约 "+trend+" 秒到提交上限的 95%，留意占用");
-                    }
+            double crossing=projection.Update((long)Math.Round(t*1000),x.commit,x.limit,x.locked);
+            if (double.IsFinite(crossing))
+            {
+                trend=crossing.ToString(CI);
+                if (crossing > 0 && crossing < 180 && x.commit >= 80)
+                {
+                    string text=(projection.Window<=8?"最近 "+projection.Window+" 次采样":"近 "+projection.Window+" 秒")+"的提交量持续增长。若速度不变，约 "+trend+" 秒到 95%";
+                    if(crossing<90 && x.commit>=85)Add(2,"提交量预计偏高",text+"，请先保存工作");
+                    else Add(1,"提交量上升",text+"，留意占用");
                 }
             }
             if(longAgo!=null && x.pool-longAgo.pool>384 && mid!=null && x.pool>mid.pool+5) {
@@ -260,7 +270,10 @@ using System.Globalization; using System.Runtime.InteropServices; namespace Puls
             s.Commit=x.commit=x.used/x.limit*100;
         }
         var signal=engine.Step(x);
-        if(double.TryParse(engine.trend,out var sec))s.Forecast=sec;
+        if(double.TryParse(engine.trend,CI,out var sec))s.Forecast=sec;
+        s.ForecastSpan=engine.projection.Window;
+        s.ForecastRate=engine.projection.Rate;
+        s.ForecastHeld=engine.projection.PriorPeak;
         s.Severity=signal.level;s.Warning=signal.label;s.Detail=signal.detail;
     }
 }

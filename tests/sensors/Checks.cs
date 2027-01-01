@@ -97,10 +97,14 @@ internal static partial class Checks
         Check(NvmlCollector.Describe(0x424).Contains("软件功率") && NvmlCollector.Describe(0x424).Contains("软件温控") &&
               NvmlCollector.Describe(0x424).Contains("可靠性"),"Multiple NVML limit reasons preserved");
         var s=new Sample{Gpu=42,VramTemp=66,GpuTemp=40};
+        new GpuReading{Temperature=41}.Publish(s);
+        Check(!s.GpuThrottleObserved&&!s.GpuThrottled,"A temperature alone does not verify GPU thermal throttling");
+        new GpuReading{Reasons=0}.Publish(s);
+        Check(s.GpuThrottleObserved&&!s.GpuThrottled,"Zero reason mask is an observed negative flag");
         new GpuReading{Temperature=43,Power=70,Reasons=0x400,Limits="可靠性策略"}.Publish(s);
         Check(!s.GpuThrottled && s.VramTemp==66 && s.Gpu==42 && s.GpuTemp==43 && s.GpuPower==70,"Missing GPU fields fall back independently");
         new GpuReading{Reasons=0x60}.Publish(s);
-        Check(s.GpuThrottled,"Software and hardware thermal flags exposed");
+        Check(s.GpuThrottleObserved&&s.GpuThrottled,"Software and hardware thermal flags exposed");
     }
 
     private static void Wireless()
@@ -232,7 +236,7 @@ internal static partial class Checks
             if(args.Length>1 && args[0]=="--live" && int.TryParse(args[1],out int seconds) && seconds is >=22 and <=3600)
                 return Live(seconds,args.Contains("--load"),args.Contains("--nvml"),args.Contains("--require-etw"));
             SharedSensors();EngineCounters();PresentListener.TestTimelines(Check);
-            Identity();Storage();Wireless();Network();Notifications();LoopbackOnly();HubLoopback();
+            DirectTemperature();Identity();Storage();Wireless();Network();Notifications();LoopbackOnly();HubLoopback();
             Console.WriteLine($"Sensor invariants completed ({count})");
             return 0;
         }

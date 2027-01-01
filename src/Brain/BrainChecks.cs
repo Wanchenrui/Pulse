@@ -67,6 +67,43 @@ internal static class BrainChecks
         var sm2 = new ThermalPolicy();
         sm2.Step(new Sample { CpuSource = "HWiNFO SM2 · DTS", CpuTemp = 94, CpuStamp = utc }, 0, utc, false);
         check(sm2.Fresh && sm2.Stage == ThermalStage.Emergency, "verified passive HWiNFO SM2 source can trigger a real trip");
+
+        const string intelDts = "Intel DTS · PawnIO";
+        var dts = new Sample { CpuTemp = 94, CpuStamp = utc, CpuSource = intelDts };
+        check(ThermalPolicy.ValidPackage(dts, utc - 100) && ThermalPolicy.ValidPackage(dts, utc + 2500) &&
+            !ThermalPolicy.ValidPackage(dts, utc - 101) && !ThermalPolicy.ValidPackage(dts, utc + 2501),
+            "native DTS accepts only the bounded capture age");
+        dts.CpuStamp = 0;
+        check(!ThermalPolicy.ValidPackage(dts, 0), "native DTS requires a positive capture timestamp");
+        dts.CpuStamp = utc; dts.CpuSource = intelDts + " ";
+        check(!ThermalPolicy.ValidPackage(dts, utc), "native DTS requires the exact verified source");
+        heat = new ThermalPolicy();
+        Feed(0, 65);
+        s.CpuSource = intelDts; Feed(1, 77);
+        check(heat.Stage == ThermalStage.Normal && heat.FilteredSlopeCps == 0 && heat.PredictedTempC == 77,
+            "changing readers cannot predict a temperature spike");
+        Feed(2, 90);
+        s.CpuSource = "HWiNFO SM2 · DTS"; Feed(3, 90);
+        check(heat.Stage != ThermalStage.Emergency, "two readers cannot combine their first hot samples");
+        Feed(4, 90);
+        check(heat.Stage == ThermalStage.Emergency, "two distinct hot samples from one reader still protect");
+        heat = new ThermalPolicy();
+        Feed(0, 72);
+        dts.CpuSource = intelDts; dts.CpuStamp = utc - 200;
+        heat.Step(dts, 1000, utc + 1000, false);
+        check(heat.Distinct && heat.Stage == ThermalStage.Emergency, "first native 94 C protects despite reader clock skew");
+        heat.Step(s, 1500, utc + 1500, false);
+        heat.Step(dts, 2000, utc + 2000, false);
+        check(!heat.Distinct && !heat.Extended, "returning to a cached hot sample cannot extend protection");
+        heat = new ThermalPolicy();
+        s.CpuSource = intelDts; Feed(0, 80);
+        for (int n = 1; n <= 30; n++) Feed(n, 72);
+        s.CpuSource = "HWiNFO · DTS";
+        for (int n = 31; n <= 60; n++) Feed(n, 72);
+        check(heat.Stage == ThermalStage.Mild, "source change restarts continuous cooling without dropping protection");
+        Feed(61, 72);
+        check(heat.Stage == ThermalStage.Normal && heat.ReleasedFrom == 1, "new reader independently confirms recovery");
+
         heat = new ThermalPolicy();
         for (int n = 0; n <= 90; n += 15) Feed(n, 40, false, true);
         check(heat.Stage == ThermalStage.Normal, "new lock-screen samples are not stale");
@@ -96,7 +133,7 @@ internal static class BrainChecks
 
         // Config & RuleBook validation
         var c = new BrainConfig { Rules = [new BrainRule { Id = "热控", Metric = "cpuTemp" }] };
-        check(c.DryRun && c.QosHealer && c.AntiHijack && c.MemoryShield && !c.GentleTrim && c.Spillover && c.JobGovernor
+        check(c.DryRun && c.GameMemory && c.QosHealer && c.AntiHijack && c.MemoryShield && !c.GentleTrim && c.Spillover && c.JobGovernor
             && c.Learning && c.Daily && !c.AllowJobAssignment && c.Rules[0].DryRun && RuleBook.Validate(c) == null,
             "v4 simulation defaults, irreversible trim disabled, job membership opt-in");
         c.Rules[0].Release = c.Rules[0].Threshold;
@@ -249,8 +286,9 @@ internal static class BrainChecks
             "desktop arranger and web renderer cannot become games");
         check(!new BrainConfig { GentleTrim = true }.GentleTrim && JobNative.ShieldMemory == 3,
             "legacy trim setting cannot resurrect eviction or very-low memory priority");
-        check(MemoryShield.Hold(true, false, 5000) && !MemoryShield.Hold(false, true, 5000) &&
-            !MemoryShield.Hold(true, false, 60000), "safe minimum hold with immediate protection override");
+        check(MemoryShield.Hold(true, true, 5000, true) && !MemoryShield.Hold(false, true, 5000, true) &&
+            !MemoryShield.Hold(true, false, 5000, false) && !MemoryShield.Hold(true, true, 45000, true),
+            "bounded memory hint with immediate safety and relief override");
         check(JobSafety.RendererRole("helper.exe --type=gpu-process") && JobSafety.RendererRole("--type=renderer") &&
             !JobSafety.RendererRole("compiler.exe -c main.c"), "renderer role veto is independent of the executable name");
         check(PowerCoordinator.ComputeCap(0, 400, 0) == 0, "no invented frequency cap on unknown processors");

@@ -10,7 +10,10 @@ namespace Pulse;
 /// </summary>
 internal sealed class ThermalPolicy
 {
-    private long good = -1, stamp, enter = -1, below = -1, warm2 = -1, warm3 = -1, trip = -1;
+    private const string IntelDts = "Intel DTS · PawnIO";
+    private long good = -1, enter = -1, below = -1, warm2 = -1, warm3 = -1, trip = -1;
+    private long intelStamp, hwInfoStamp, sm2Stamp;
+    private string source = "";
     private double previous = double.NaN;
     private double filteredSlope;
     private int hot;
@@ -53,8 +56,18 @@ internal sealed class ThermalPolicy
     }
 
     internal static bool ValidPackage(Sample s, long utc) =>
-        s.CpuStamp > 0 && s.CpuTemp is >= 1 and <= 125 && utc - s.CpuStamp is >= -2000 and < 8000 &&
-        s.CpuSource is "HWiNFO · DTS" or "HWiNFO SM2 · DTS";
+        s.CpuStamp > 0 && s.CpuTemp is >= 1 and <= 125 &&
+        (s.CpuSource == IntelDts ? utc - s.CpuStamp is >= -100 and <= 2500 :
+            (s.CpuSource is "HWiNFO · DTS" or "HWiNFO SM2 · DTS") && utc - s.CpuStamp is >= -2000 and < 8000);
+
+    // Readers publish independently. A new source may carry an earlier timestamp,
+    // but switching away and back cannot make a repeated sample distinct.
+    private ref long LastSample(string reader)
+    {
+        if (reader == IntelDts) return ref intelStamp;
+        if (reader == "HWiNFO SM2 · DTS") return ref sm2Stamp;
+        return ref hwInfoStamp;
+    }
 
     internal void Step(Sample s, long now, long utc, bool customCool)
     {
@@ -62,8 +75,12 @@ internal sealed class ThermalPolicy
         Escalated = false;
         double t = s.CpuTemp;
         long maxGap = s.Locked ? 20000 : 3500;
+        ref long stamp = ref LastSample(s.CpuSource);
         Fresh = s.CpuStamp >= stamp && ValidPackage(s, utc);
         Distinct = Fresh && s.CpuStamp > stamp;
+        // Retain the actual protection stage and its minimum hold. Restart all
+        // measurement-based evidence, including continuous cool time.
+        if (!Fresh || s.CpuSource != source) good = -1;
         long gap = good < 0 ? long.MaxValue : now - good;
         if (!Fresh || gap > maxGap)
         {
@@ -87,6 +104,7 @@ internal sealed class ThermalPolicy
             }
             PredictedTempC = t + 1.5 * Math.Max(0.0, filteredSlope);
             stamp = s.CpuStamp;
+            source = s.CpuSource;
             good = now;
             previous = t;
             hot = t >= 90 ? hot + 1 : 0;

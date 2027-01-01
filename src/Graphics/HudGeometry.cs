@@ -7,6 +7,7 @@ namespace Pulse;
 internal static class HudGeometry
 {
     public const int PillWidth = 196, PillHeight = 26, BarHeight = 48;
+    public const int FoldRadius = 7, PanelRadius = 12;
     public const int PanelWidth = 520, PanelHeight = 360;
     public const int DwellMs = 260, LeaveMs = 400, DrawerReleaseMs = 60000;
     public static int Px(float dip, float scale) => (int)MathF.Round(dip * scale);
@@ -61,14 +62,4 @@ internal static class HudGeometry
     public static bool ReportableClick(int pressed, int released, bool dragging, bool protectedScreen) =>
         pressed >= 0 && pressed == released && !dragging && !protectedScreen;
 
-    // Preserve extrema without cubic overshoot, and do not bridge missing samples.
-    internal static float Interpolate(float a, float b, float c, float d, float t)
-    {
-        if (!float.IsFinite(b) || !float.IsFinite(c)) return float.NaN;
-        if (!float.IsFinite(a)) a = b;
-        if (!float.IsFinite(d)) d = c;
-        float value = .5f * (2 * b + t * ((c - a) + t * ((2 * a - 5 * b + 4 * c - d)
-            + t * (3 * b - a - 3 * c + d))));
-        return Math.Clamp(value, Math.Min(b, c), Math.Max(b, c));
-    }
 }

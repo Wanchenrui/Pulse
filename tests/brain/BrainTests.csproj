@@ -12,13 +12,36 @@
     <InvariantGlobalization>true</InvariantGlobalization>
     <DefaultItemExcludes>$(DefaultItemExcludes);.runs/**</DefaultItemExcludes>
     <NoWarn>$(NoWarn);CS0649</NoWarn>
+    <PulseSource Condition="'$(PulseSource)' == ''">../../src</PulseSource>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(Replay)' == 'true'">
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <DefineConstants>$(DefineConstants);PULSE_REPLAY</DefineConstants>
+    <DefineConstants Condition="'$(Reference420)' != 'true'">$(DefineConstants);CANDIDATE</DefineConstants>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Cadence)' == 'true'">
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <StartupObject>Pulse.Cadence</StartupObject>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(Cadence)' == 'true'">
+    <Compile Include="Cadence.cs" />
+    <Compile Include="../frame-replay/FrameReplay.cs" />
+    <Compile Include="../frame-replay/BatchEvidence.cs" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(Replay)' == 'true' and '$(Cadence)' != 'true'">
+    <Compile Include="Program.cs" />
+    <Compile Include="Replay.cs" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(Replay)' != 'true'">
+    <Compile Remove="Replay.cs" />
+    <Compile Remove="Cadence.cs" />
+  </ItemGroup>
   <ItemGroup>
-    <Compile Include="../../src/Core/*.cs" />
-    <Compile Include="../../src/Brain/*.cs" />
-    <Compile Include="../../src/Frames.cs" />
-    <Compile Include="../../src/Sensors/SensorSample.cs" />
-    <Compile Include="../../src/Sensors/CpuCollector.cs" />
-    <Compile Include="../../src/Sensors/HwInfoShared.cs" />
+    <Compile Include="$(PulseSource)/Core/*.cs" />
+    <Compile Include="$(PulseSource)/Brain/*.cs" />
+    <Compile Include="$(PulseSource)/Frames.cs" />
+    <Compile Include="$(PulseSource)/Sensors/SensorSample.cs" />
+    <Compile Include="$(PulseSource)/Sensors/CpuCollector.cs" />
+    <Compile Include="$(PulseSource)/Sensors/HwInfoShared.cs" />
   </ItemGroup>
 </Project>

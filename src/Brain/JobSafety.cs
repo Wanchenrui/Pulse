@@ -30,7 +30,9 @@ internal enum MutationDisposition : byte
     DenyTreeConflict = 9,
     DenyNotProven = 10,
     DenyAlreadyLeased = 11,
-    DenyQuarantined = 12
+    DenyQuarantined = 12,
+    DenyRetryDelay = 13,
+    DenyLeafConditions = 14
 }
 
 /// <summary>
@@ -107,11 +109,17 @@ internal static unsafe class JobSafety
         _ => -1
     };
 
-    internal static bool Runtime(string name) => name.Equals("node.exe", ci) || name.Equals("cl.exe", ci)
+    internal static bool Runtime(string name) => name.Equals("node.exe", ci) || name.Equals("python3.exe", ci) || Compiler(name);
+
+    internal static bool Compiler(string name) => name.Equals("cl.exe", ci)
         || name.Equals("clang.exe", ci) || name.Equals("clang-cl.exe", ci) || name.Equals("clang++.exe", ci)
         || name.Equals("cc1.exe", ci) || name.Equals("cc1plus.exe", ci) || name.Equals("rustc.exe", ci)
         || name.Equals("gcc.exe", ci) || name.Equals("g++.exe", ci) || name.Equals("csc.exe", ci)
-        || name.Equals("vbc.exe", ci) || name.Equals("ilc.exe", ci) || name.Equals("python3.exe", ci);
+        || name.Equals("vbc.exe", ci) || name.Equals("ilc.exe", ci);
+
+    // A collection of low-CPU interpreters may be unrelated work. Only dedicated
+    // compiler leaves can share a sub-0.35-core contribution with their siblings.
+    internal static bool CompilerLeaf(JobRecord row) => StrongCandidate(row) && Compiler(row.Name);
 
     // Exact matches for latency-sensitive helpers. Do not exclude unrelated compute tools
     // just because a path contains part of a helper's name.
@@ -368,6 +376,20 @@ internal static unsafe class JobSafety
         SeqLockBus? bus = null,
         HashSet<(int Pid, long Birth)>? sessionExempt = null)
     {
+        return BackgroundSafety(row, book, foreground, whitelist, purpose, bus, sessionExempt, false);
+    }
+
+    // A hard fault ends a lease. To count a rebound, every other ownership and
+    // activity check must still pass. This read-only path never permits a write.
+    internal static bool ReboundObservable(JobRecord row, ProcessBook book, int foreground,
+        string[] whitelist, HashSet<(int Pid, long Birth)> sessionExempt) =>
+        row.HardFaultsPerSec >= 3 && BackgroundSafety(row, book, foreground, whitelist,
+            MutationPurpose.MemoryShield, book.Bus, sessionExempt, true) == MutationDisposition.Allowed;
+
+    private static MutationDisposition BackgroundSafety(JobRecord row, ProcessBook book,
+        int foreground, string[] whitelist, MutationPurpose purpose, SeqLockBus? bus,
+        HashSet<(int Pid, long Birth)>? sessionExempt, bool observingFault)
+    {
         if (row.Id <= 0 || row.Id == Environment.ProcessId) return MutationDisposition.DenySelfOrChild;
         if (bus != null && bus.IsOwnedChild(row.Id, row.Birth)) return MutationDisposition.DenySelfOrChild;
         if (IsAntiCheatOrSystem(row.Name) || IsShell(row.Name) || row.GameGuard) return MutationDisposition.DenyProtected;
@@ -393,7 +415,7 @@ internal static unsafe class JobSafety
                 return MutationDisposition.DenyNotProven;
             if (purpose is MutationPurpose.JobGovernor or MutationPurpose.Spillover && !StrongCandidate(row))
                 return MutationDisposition.DenyNotProven;
-            if (purpose == MutationPurpose.MemoryShield && (row.HasChildren || row.HardFaultsPerSec != 0))
+            if (purpose == MutationPurpose.MemoryShield && (row.HasChildren || !observingFault && row.HardFaultsPerSec != 0))
                 return MutationDisposition.DenyNotProven;
         }
 
@@ -421,14 +443,132 @@ internal static unsafe class JobSafety
     }
 }
 
+// Per parent instance and executable. A worker is represented by its ProcessBook
+// object, replaced on PID reuse. Never carry one process's time forward to another.
+// Nine observations cover 3.6 s even at the minimum 500 ms policy interval.
+internal sealed class BatchEvidence
+{
+    private sealed class Observation
+    {
+        internal FrameStamp Stamp;
+        internal readonly Dictionary<JobRecord, (double Cores, bool Compiler)> Loads = new(8);
+    }
+    private readonly Observation?[] history = new Observation[9];
+    private readonly List<JobRecord> normal = new(8), compilers = new(8);
+    private int next, count;
+    internal int CoveredMs { get; private set; }
+    internal bool HasLoad { get; private set; }
+    internal bool Ready { get; private set; }
+    internal bool Shared { get; private set; }
+    internal List<JobRecord> Qualified => Shared ? compilers : normal;
+    private int qualifyingDepth;
+
+    // When three 0.34-core leaves rise to 0.35 each, the per-process
+    // score may still be too low. Keep the same conservative shared route
+    // available across that boundary, but prefer the ordinary one if viable.
+    internal bool TryShared()
+    {
+        if (!Ready || Shared || compilers.Count < 3 || !Supported(compilers, qualifyingDepth)) return false;
+        Shared = true;
+        return true;
+    }
+
+    private Observation At(int back) => history[(next + history.Length - 1 - back) % history.Length]!;
+
+    // The same surviving members must jointly clear the floor at every observation.
+    // Testing only the end points lets an unrelated short task fill a hole in between.
+    private bool Supported(List<JobRecord> members, int depth)
+    {
+        if (members.Count == 0) return false;
+        for (int i = 0; i <= depth; i++)
+        {
+            double sum = 0;
+            var evidence = At(i).Loads;
+            foreach (var row in members) sum += evidence[row].Cores;
+            if (!WorkerBatches.AtFloor(sum)) return false;
+        }
+        return true;
+    }
+
+    private static void Intersect(List<JobRecord> members, Observation entry, bool shared)
+    {
+        for (int k = members.Count - 1; k >= 0; k--)
+        {
+            if (!entry.Loads.TryGetValue(members[k], out var load) ||
+                (shared ? !load.Compiler || load.Cores < .10 : load.Cores < .35))
+                members.RemoveAt(k);
+        }
+    }
+
+    internal void Record(List<JobRecord> members, in FrameStamp stamp, in SustainedPressure pressure, bool allowShared)
+    {
+        // The foreground can remain busy while the scheduler is restoring a lease.
+        // Time spent without an actual candidate scan cannot count toward a new one.
+        if (count > 0 && stamp.ObservedMs - At(0).Stamp.ObservedMs is < 500 or > 1800)
+            count = next = 0;
+        var current = history[next] ??= new Observation();
+        current.Stamp = stamp;
+        current.Loads.Clear();
+        foreach (var row in members)
+            if (row.HasValidCpuDelta && double.IsFinite(row.Cores) && row.Cores >= .10)
+                current.Loads[row] = (row.Cores, allowShared && JobSafety.CompilerLeaf(row));
+        next = (next + 1) % history.Length;
+        count = Math.Min(history.Length, count + 1);
+        normal.Clear();
+        normal.AddRange(members);
+        compilers.Clear();
+        if (allowShared) compilers.AddRange(members);
+        HasLoad = Ready = Shared = false;
+        CoveredMs = 0;
+        if (pressure.RequiredMs == 0) return;
+        for (int i = 0; i < count; i++)
+        {
+            var prior = At(i);
+            if (prior.Stamp.ObservedMs < pressure.StartedAt) break;
+            Intersect(normal, prior, false);
+            Intersect(compilers, prior, true);
+            bool ordinary = Supported(normal, i);
+            if (!ordinary && !(compilers.Count >= 3 && Supported(compilers, i))) break;
+            HasLoad = true;
+            CoveredMs = pressure.CoveredMs(prior.Stamp);
+            if (!pressure.Ready || CoveredMs < pressure.RequiredMs) continue;
+            Shared = !ordinary;
+            qualifyingDepth = i;
+            Ready = true;
+            break;
+        }
+    }
+}
+
+// A hint can itself cause the CPU drop. Releasing and instantly readmitting
+// the very same workers would create an oscillation. Keep this state only
+// on the affected process instances and only for the same foreground epoch.
+internal sealed class AdjustmentPause
+{
+    private long released;
+    private ulong foreground;
+    private int seconds;
+
+    internal bool LostComparison { get; private set; }
+    internal int Start(ulong epoch, long now, bool lostComparison)
+    {
+        if (foreground != epoch || now < released || now - released >= 600000) seconds = 0;
+        seconds = seconds switch { 0 => 30, 30 => 90, _ => 300 };
+        released = now;
+        foreground = epoch;
+        LostComparison = lostComparison;
+        return seconds;
+    }
+
+    internal bool Waiting(ulong epoch, long now) => foreground == epoch && now >= released && now - released < seconds * 1000L;
+}
+
 internal sealed class WorkerBatches
 {
     private sealed class Group
     {
         internal readonly List<JobRecord> Members = new(8);
-        internal int Busy;
-        internal double Load, Risk;
-        internal long Since = -1, LastActive = -1;
+        internal readonly BatchEvidence Proof = new();
     }
     private readonly record struct Key(int Parent, long Birth, string Path);
     private readonly Dictionary<Key, Group> groups = new();
@@ -436,50 +576,143 @@ internal sealed class WorkerBatches
     internal readonly List<JobRecord> Candidates = new(32);
     internal double Load { get; private set; }
     internal double Risk { get; private set; }
+    internal bool Shared { get; private set; }
+    internal bool HasLoad { get; private set; }
+    internal string GuardReason { get; private set; } = "";
+    private double guardedLoad;
+    internal bool Delayed { get; private set; }
+    internal bool Oversized { get; private set; }
+    internal string RestReason { get; private set; } = "";
+    internal int CoveredMs { get; private set; }
 
-    // A single busy worker is enough, but brief spikes and genuinely idle processes do not qualify.
+    // Summing eight 0.1-core leaves otherwise rounds to just below the floor.
+    internal static bool AtFloor(double load) => double.IsFinite(load) && load >= .8 - 1e-12;
+
     internal static double Score(double totalRisk, double load, int workers)
-        => workers < 1 || load < .8 || !double.IsFinite(load + totalRisk) ? 0 :
+        => workers < 1 || !AtFloor(load) || !double.IsFinite(load + totalRisk) ? 0 :
            Math.Clamp(.65 * (totalRisk / workers) + .35 * Math.Min(1, load / 3.0), 0, 1);
 
-    internal void Clear() { groups.Clear(); Candidates.Clear(); Load = Risk = 0; }
+    internal static (double Score, double Load) Rate(BatchEvidence proof, Sample s, bool allowShared)
+    {
+        double phi = LearningWindow.HasTiming(s) ? s.PhiStutter : 0;
+        double load = 0, risk = 0;
+        if (!proof.Shared)
+        {
+            foreach (var row in proof.Qualified)
+            {
+                load += row.Cores;
+                risk += HybridJobScheduler.ComputeUtilityRisk(row.Cores, s.GameForeground, phi, true);
+            }
+            double score = Score(risk, load, proof.Qualified.Count);
+            if (!allowShared || HybridJobScheduler.PermitBatch(s, score, ThermalStage.Normal, false) || !proof.TryShared())
+                return (score, load);
+        }
+        load = 0;
+        foreach (var row in proof.Qualified) load += row.Cores;
+        return (Score(HybridJobScheduler.ComputeUtilityRisk(load, s.GameForeground, phi, true), load, 1), load);
+    }
+
+    private void ResetSelection()
+    {
+        Candidates.Clear();
+        Load = Risk = guardedLoad = CoveredMs = 0;
+        GuardReason = RestReason = "";
+        Shared = HasLoad = Delayed = Oversized = false;
+    }
+
+    internal void Clear() { groups.Clear(); ResetSelection(); }
+
+    // Report one concrete blocker for the busiest known worker, without
+    // repeating the identity or activity probe merely to populate the UI.
+    private void Guard(JobRecord row, MutationDisposition why)
+    {
+        if ((!row.Worker && !row.HeavyBackground) || row.Cores <= guardedLoad) return;
+        guardedLoad = row.Cores;
+        GuardReason = why switch
+        {
+            MutationDisposition.DenyCompanion => "任务涉及音视频或 GPU 活动，暂不调整",
+            MutationDisposition.DenyForeground => "任务有可见窗口，或与近期前台有关",
+            MutationDisposition.DenyExempt => "后台任务已豁免或仍在保护期",
+            MutationDisposition.DenyTreeConflict => "同组进程受保护，或父子关系无法核实",
+            MutationDisposition.DenyIdentityMismatch => "任务路径不适用或与进程名不符",
+            MutationDisposition.DenyNotProven => "未能确认任务角色或进程归属",
+            MutationDisposition.DenyRetryDelay => "上次核验未通过，稍后再查进程设置",
+            MutationDisposition.DenyLeafConditions => "任务仍有子进程，或硬缺页读数不合适",
+            _ => "后台任务受保护，保留当前设置"
+        };
+    }
 
     internal void Find(ProcessBook book, Sample s, string[] whitelist, long now,
+        in SustainedPressure pressure, in ContextIdentity context, bool allowShared,
         HashSet<(int Pid, long Birth)>? sessionExempt = null, Predicate<JobRecord>? excluded = null)
     {
-        if (!book.Ready || !book.ForegroundKnown || s.Locked) { Clear(); return; }
-        foreach (var group in groups.Values) { group.Busy = 0; group.Load = group.Risk = 0; group.Members.Clear(); }
+        if (!book.Ready || !book.ForegroundKnown || s.Locked || pressure.RequiredMs == 0) { Clear(); return; }
+        foreach (var group in groups.Values) group.Members.Clear();
         expired.Clear();
-        Candidates.Clear();
-        Load = Risk = 0;
+        ResetSelection();
         foreach (var row in book.All.Values)
         {
-            if (!row.HasValidCpuDelta || !double.IsFinite(row.Cores) || row.Cores < .35 || excluded?.Invoke(row) == true
-                || JobSafety.CheckMutation(row, book, s.ForegroundPid, whitelist, MutationPurpose.Packing, book.Bus, sessionExempt)
-                    != MutationDisposition.Allowed
-                || !book.TryParent(row, out var parent)) continue;
+            if (row.Id == s.ForegroundPid || row.HighPrioritySinceMs >= 0 ||
+                !row.HasValidCpuDelta || !double.IsFinite(row.Cores) || row.Cores < .10)
+                continue;
+            if (row.Cores < .35)
+            {
+                if (!allowShared || !JobSafety.Compiler(row.Name)) continue;
+                if (!JobSafety.StrongCandidate(row))
+                {
+                    Guard(row, row.MediaProtected ? MutationDisposition.DenyCompanion :
+                        row.Visible || row.RecentForeground || row.RecentFamily ? MutationDisposition.DenyForeground :
+                        MutationDisposition.DenyLeafConditions);
+                    continue;
+                }
+            }
+            var status = now < row.RetryPackingAfter ? MutationDisposition.DenyRetryDelay :
+                excluded?.Invoke(row) == true ? MutationDisposition.DenyQuarantined :
+                JobSafety.CheckMutation(row, book, s.ForegroundPid, whitelist, MutationPurpose.Packing, book.Bus, sessionExempt);
+            if (status != MutationDisposition.Allowed || !book.TryParent(row, out var parent))
+            {
+                Guard(row, status);
+                continue;
+            }
+            if (allowShared && row.RetryAfterRelease is { } pause && pause.Waiting(context.Epoch, now))
+            {
+                RestReason = pause.LostComparison ? "上次比较未能完成，暂不重复调整这组任务" :
+                    "这组任务的负载刚回落，暂不重复调整";
+                continue;
+            }
             string path = row.ImagePath();
             var key = new Key(parent.Id, parent.Birth, path);
             if (!groups.TryGetValue(key, out var group)) groups[key] = group = new Group();
             group.Members.Add(row);
-            group.Busy++;
-            group.Load += row.Cores;
-            group.Risk += HybridJobScheduler.ComputeUtilityRisk(row.Cores, s.GameForeground,
-                LearningWindow.HasTiming(s) ? s.PhiStutter : 0, true);
         }
+        var stamp = new FrameStamp(s, now);
         foreach (var pair in groups)
         {
             Group group = pair.Value;
-            if (group.Busy == 0 || group.Load < .8) { expired.Add(pair.Key); continue; }
-            if (group.Since < 0 || now - group.LastActive > 3500) group.Since = now;
-            group.LastActive = now;
-            if (now - group.Since < 2000) continue;
-            double score = Score(group.Risk, group.Load, group.Busy);
-            if (score <= Risk) continue;
+            if (group.Members.Count == 0) { expired.Add(pair.Key); continue; }
+            var proof = group.Proof;
+            proof.Record(group.Members, stamp, pressure, allowShared);
+            if (!proof.Ready)
+            {
+                HasLoad |= proof.HasLoad;
+                CoveredMs = Math.Max(CoveredMs, proof.CoveredMs);
+                continue;
+            }
+            var (score, load) = Rate(proof, s, allowShared);
+            var members = proof.Qualified;
+            // Transactions must cover every qualified member. Never split a
+            // group at the journal boundary or let one block a smaller group.
+            if (members.Count > LeaseStore.Limit) { Oversized = true; continue; }
+            if (score < Risk || score == Risk && load <= Load) continue;
+            // A deferred high-load group must not starve an independent candidate.
+            if (allowShared && book.Learning?.Delayed(members[0].ImageKey, context,
+                DecisionContext.From(s, load), LearningAction.Yield, now) == true)
+            { Delayed = true; continue; }
             Risk = score;
-            Load = group.Load;
+            Load = load;
+            Shared = proof.Shared;
             Candidates.Clear();
-            Candidates.AddRange(group.Members);
+            Candidates.AddRange(members);
         }
         foreach (var key in expired) groups.Remove(key);
         if (Candidates.Count > 0) s.Target = Candidates[0].Name;

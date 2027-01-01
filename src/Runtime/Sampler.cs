@@ -293,8 +293,9 @@ static unsafe partial class App
                         long use=Cpu()-cpu;TotalCpu+=use;PeakCpu=Math.Max(PeakCpu,use);
                         TotalAlloc+=GC.GetAllocatedBytesForCurrentThread()-alloc;
                         Events=health.Events;
+                        s.PublisherTick=++TickCount;
                         Latest=s;
-                        TickCount++;
+                        IdleHeap.Observe(s, hud:false);
                         Link.Shared.Record(TickCount,s);
                         Link.Sample();
                         if(!records.TryAdd((s,t)))ErrorText="记录队列繁忙，已跳过一个写入周期";

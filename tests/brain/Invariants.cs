@@ -45,6 +45,10 @@ internal static partial class Test
         Console.WriteLine("Pulse 4 deterministic and local dry tests");
         BrainChecks.Run(Check);
         AdaptiveChecks(folder);
+        CompetitionChecks(folder);
+        ChargeInventoryChecks();
+        CommitAccountChecks();
+        GameMemoryChecks();
         var original = new WindowsHeatPlans().Active();
         Console.WriteLine("Power plan, read only: " + original);
         Console.WriteLine("Known baseline / cool profiles verified: " + WindowsHeatPlans.Matches(HeatPlan.Balanced) + " / " + WindowsHeatPlans.Matches(HeatPlan.Cool));

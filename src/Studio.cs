@@ -127,7 +127,7 @@ static partial class Studio
 
     static void WriteFinite(Utf8JsonWriter w, string name, double value)
     {
-        if (double.IsFinite(value)) w.WriteNumber(name, Math.Round(value, 3));
+        if (double.IsFinite(value)) w.WriteNumber(name, DisplayNumber(value));
         else w.WriteNull(name);
     }
 
@@ -143,6 +143,8 @@ static partial class Studio
         w.WriteBoolean("isWin11", caps.IsWin11);
         w.WriteBoolean("supportsBackdrop", caps.SupportsSystemBackdrop);
         w.WriteBoolean("hasFast", hasFast);
+        w.WriteBoolean("currentFrames", s.HasCurrentFrames);
+        w.WriteString("frameQuality", s.FrameCount >= 10 ? s.Evidence.ToString() : "Insufficient");
         w.WriteBoolean("hasBrain", hasBrain);
         w.WriteBoolean("lite", App.Config.Lite);
 
@@ -235,12 +237,15 @@ static partial class Studio
             WriteFinite(w, "p95", s.P95);
             WriteFinite(w, "phiStutter", s.PhiStutter);
             w.WriteBoolean("isLoadingScreen", s.IsLoadingScreen);
-            w.WriteString("evidence", s.FrameCount >= 10 ? "Valid" : "Insufficient");
+            w.WriteString("evidence", s.FrameCount >= 10 ? s.Evidence.ToString() : "Insufficient");
             w.WriteNumber("coreCount", caps.LogicalProcessorCount);
         }
         w.WriteEndObject();
     }
 
+    // The unprivileged desktop bridge runs this read only on an explicit
+    // request. The resident sensor loop and the game's fast loop do no work.
+    static readonly CommitAccounts accounts = new();
     internal static string Reply(string line)
     {
         if (line.Length > 65536) return Failure("请求过长");
@@ -273,6 +278,7 @@ static partial class Studio
             App.Wake();
             return "{}";
         }
+        if (line.StartsWith("viewprefs ", StringComparison.Ordinal)) return SaveView(line.AsSpan(10));
         if (line.StartsWith("save ", StringComparison.Ordinal))
         {
             Settings c;
@@ -282,6 +288,7 @@ static partial class Studio
             var err = App.Save(c);
             return err == null ? JsonSerializer.Serialize(c, Json.Default.Settings) : Failure(err);
         }
+        if (line.StartsWith("trial ", StringComparison.Ordinal)) return TryRule(line.AsSpan(6));
         if (line == "version") return UpdateService.Get();
         if (line == "checkupdate") return UpdateService.Check();
         if (line == "cancelupdate") return UpdateService.Cancel();
@@ -296,6 +303,16 @@ static partial class Studio
                 || line.Length <= 8 || line[8..] != info.GetProperty("latest").GetString())
                 return Failure("可用版本已经变化，请重新检查更新");
             return UpdateService.Install(line[8..]);
+        }
+        if (line == "charge")
+        {
+            var current = App.Latest;
+            var view = current?.Charges;
+            if (view == null || current.Locked || DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - view.Time is < 0 or > 13500)
+                return "{}";
+            if (view.Machine == null) view = view.With(accounts.Capture(), view.Care);
+            if (App.Latest?.Locked != false) return "{}";
+            return JsonSerializer.Serialize(view, Json.Default.ChargeView);
         }
         if (line == "config") return JsonSerializer.Serialize(App.Config, Json.Default.Settings);
         if (line.StartsWith("replay ", StringComparison.Ordinal) && long.TryParse(line.AsSpan(7), out var id))

@@ -50,7 +50,7 @@ static partial class Studio
             using var parent = Process.GetProcessById(parentId);
             outbound = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = true };
             inbound = new StreamReader(Console.OpenStandardInput(), Encoding.UTF8);
-            foreach (var file in new[] { "index.html", "studio.css", "studio.js", "charts.js", "workshop.js", "review.js", "controls.js" })
+            foreach (var file in new[] { "index.html", "studio.css", "studio.js", "charts.js", "workshop.js", "review.js", "controls.js", "measure.js", "view.js", "research.js", "pairs.js" })
             {
                 using var src = typeof(Studio).Assembly.GetManifestResourceStream("Pulse.web." + file);
                 using var bytes = new MemoryStream();
@@ -221,7 +221,7 @@ static partial class Studio
             if (answer == null)
             {
                 answer = AskParent(line);
-                if (line == "lastgame" && answer == "{\"samples\":0}") answer = GameHistory.Fallback();
+                if (line == "lastgame") answer = GameHistory.Fallback(answer);
                 if (line.StartsWith("replay ", StringComparison.Ordinal) && long.TryParse(answer, out long stamp) && stamp > 0)
                     answer = Archive.Replay(stamp);
             }

@@ -38,7 +38,7 @@ static unsafe partial class Shell
     const string MaterialWarning = "完整绘制失败，已临时切换为轻量绘制。可从托盘重试。";
     static bool TemporaryLite => materialFailures >= MaterialFailureLimit;
     static string TrayTip => TemporaryLite ? "Pulse · " + MaterialWarning :
-        App.Testing ? "Pulse 4 · 独立验证" : "Pulse 4 · 性能监控";
+        App.Testing ? "Pulse · 独立验证" : "Pulse · 双击打开控制台";
 
     static readonly List<Screen> screens = new();
     static readonly List<nint> monitorHandles = new();
@@ -68,7 +68,7 @@ static unsafe partial class Shell
             $"\nShow={showKey}\nUnlock={expandKey}\nFeedbackHotkey={feedbackKey}\nHorizonState={state}\nPinned={App.Config.Horizon.Pinned}" +
             $"\nDpi={dpiScale:F2}\nSettled={!dirty && !dragging}\nBladeOpen={panelOpen}\nDeviceGen={deviceGen}" +
             $"\nOverlaySuppressed={protectedScreen}\nPeekVisible={peekShown}\nCapsuleDraws={capsuleDraws}\nPanelDraws={panelDraws}\nBitmapSurface={CpuBar}" +
-            $"\nGpuResident={gpuDevice != null}\nPreparingGraphics={coldResume || pendingDevice != null}\nHandoffDraws={handoffDraws}\nPeekDraws={peekDraws}\nCommits={commits}\nDeferredFrames={backpressure}\nTrayCursorQueries={menuCursorQueries}\nDragSink={dragSink}\nInputMode=Win32Events";
+            $"\nHudHeap={IdleHeap.Status}\nGpuResident={gpuDevice != null}\nPreparingGraphics={coldResume || pendingDevice != null}\nHandoffDraws={handoffDraws}\nPeekDraws={peekDraws}\nCommits={commits}\nDeferredFrames={backpressure}\nTrayCursorQueries={menuCursorQueries}\nDragSink={dragSink}\nInputMode=Win32Events";
     }
 
     public static int Dashboard()
@@ -270,7 +270,7 @@ static unsafe partial class Shell
             if (!overBar && !panelOpen) due = Math.Min(due, restoreAt);
             if (renderer is Renderer { LastPresentBusy: true } r) due = Math.Min(due, r.RetryDue);
             else if (panelOpen && panelPainter is Renderer dr) due = Math.Min(due, dr.RetryDue);
-            if (shown && data != null && !stale) due = Math.Min(due, lastSampleAt + 10000);
+            if (shown && data != null && !stale) due = Math.Min(due, lastSampleAt + SampleTimeoutMs);
         }
         return due;
     }
@@ -377,21 +377,55 @@ static unsafe partial class Shell
             x = i == count - 1 ? f.Width : (i + 1) * floor + weight * extra / budget;
             b.Width = x - b.X; b.Hover = i == hovered;
             Catalog.Fill(b, item, s, board);
+            if (b.Unit == "fps") b.Unit = "FPS";
+            // A quantity can be known even if its capacity isn't. The
+            // catalog's nominal 12 GiB would imply a false fill level.
+            if (item.Id == "vram" && !(s.VramTotal > 0 && double.IsFinite(s.VramTotal)))
+            {
+                b.Percent = float.NaN;
+                b.Count = 0;
+                b.Sub = "";
+            }
+            b.Selected = false;
+            b.IsGuard = item.Id == "guard";
+            b.Channel = item.Id switch
+            {
+                "gpu" or "gpuTemp" or "gpuPower" or "gpuMHz" or "vram" or "vramTemp" or "nvDec" or "nvEnc" or
+                "commit" or "up" or "tunUp" or "proxyPing" or "p99" or "mediaP99" or "eCore" => 2,
+                _ => 1
+            };
             switch (item.Id)
             {
+                case "disk1Ops" or "disk2Ops" when b.Width < 64: b.Label = item.Id == "disk1Ops" ? "盘1 IOPS" : "盘2 IOPS"; break;
+                case "battery" when b.Width < 64: b.Label = "电量"; break;
+                case "fps" when b.Width < 64: b.Label = "前台提交"; break;
                 case "guard":
-                    if (Math.Max(s.Severity, s.BrainAlert) == 0)
-                        b.Value = s.Paused ? "已暂停" : s.Leases > 0 ? "已让路" :
-                            s.ThermalGrade > 0 ? "控温中" : s.Authority == "Active" ? "正常" : "观察中";
-                    else if (string.IsNullOrWhiteSpace(b.Value)) b.Value = "查看预警";
+                    // Keep the balance visible when the user expands the
+                    // capsule or peeks at a protected screen. Change only
+                    // this frame, never the configured style or click target.
+                    var memory = MemoryNotice.Read(s);
+                    if (memory.Active)
+                    {
+                        b.Label = memory.Label; b.Value = memory.Digits; b.Unit = memory.Unit;
+                        b.Style = "badge"; b.Sub = ""; b.Count = 0; b.Percent = float.NaN;
+                        break;
+                    }
+                    if (b.Severity > 0) break;
+                    b.Value = s.PendingCount > 0 ? "恢复待查" : s.Paused ? "让路暂停" :
+                        s.Authority == "Blocked" ? "只读保护" :
+                        s.Authority != "Active" ? (s.BrainStatus == "模拟观察" ? "仅模拟" : "只读") :
+                        s.GovernorActive ? "后台限速" : s.PackingCount > 0 ? "正在让路" :
+                        s.ShieldedCount > 0 ? "内存保护" : s.Leases > 0 ? "已调整" :
+                        s.BrainStatus == "温控只读" ? "温控只读" :
+                        s.ThermalGrade >= 2 ? s.BrainStatus : "未调整";
                     break;
-                case "cpu" when !double.IsFinite(s.CpuTemp): b.Label = "CPU"; break;
-                case "gpu" when !double.IsFinite(s.GpuTemp): b.Label = "GPU"; break;
-                case "vram" when !double.IsFinite(s.VramTemp): b.Label = "显存"; break;
-                case "fps" when !s.ForegroundFrames: b.Label = "帧率"; b.Value = "—"; b.Sub = ""; break;
+                case "cpu" when !double.IsFinite(s.CpuTemp) || b.Width < 72: b.Label = "CPU"; break;
+                case "gpu" when !double.IsFinite(s.GpuTemp) || b.Width < 72: b.Label = "GPU"; break;
+                case "vram" when !double.IsFinite(s.VramTemp) || b.Width < 72: b.Label = "显存"; break;
+                case "fps" when string.IsNullOrWhiteSpace(b.Label): b.Label = "前台提交"; break;
                 case "clock" when b.Width < 78: b.Value = b.Value.Length >= 5 ? b.Value[..5] : b.Value; break;
-                case "low" or "p50" or "p95" or "p99" or "phiStutter" or "spikes" when !s.ForegroundFrames:
-                    b.Value = "—"; b.Sub = ""; break;
+                case "mediaFps" or "mediaP99" when s.MediaPresenterPid <= 0:
+                    b.Value = "—"; b.Sub = ""; b.Count = 0; b.Percent = float.NaN; break;
             }
         }
     }
@@ -485,6 +519,7 @@ static unsafe partial class Shell
 
     static void Retreat()
     {
+        middleSlot = -1;
         PauseRestore();
         EndCover();
         promoteAt = Never;
@@ -498,14 +533,30 @@ static unsafe partial class Shell
         if (releaseAt == Never && (renderer != null || gpuDevice != null)) releaseAt = Environment.TickCount64 + 15000;
     }
 
-    static long lastSampleAt;
+    const int SampleTimeoutMs = 10000;
+    static long lastSampleAt, targetGeneration;
+    static string observedTargetId = "";
     static bool stale;
+
+    // The native popup owns a nested message loop. Remember deliveries there
+    // too: a long-open menu can have fresh samples, a new worker or a gap.
+    static void ObserveSample(Sample s, long now)
+    {
+        bool changed = s.Time != lastSeenTime;
+        if (observedTargetId != s.LearningTargetId ||
+            changed && (s.Time < lastSeenTime || now - lastSampleAt >= SampleTimeoutMs))
+            targetGeneration++;
+        observedTargetId = s.LearningTargetId;
+        if (!changed) return;
+        lastSampleAt = now;
+        lastSeenTime = s.Time;
+    }
+
+    // Check the deadline again at release. The down/up messages can both
+    // arrive before the idle pass that normally marks a sample as stale.
+    static bool FreshForAction(Sample s) => !App.Off && !App.Locked && !s.Locked && !stale &&
+        s.Time > 0 && lastSeenTime > 0 && Environment.TickCount64 - lastSampleAt < SampleTimeoutMs;
     static int ValueBucket(double value) => double.IsFinite(value) ? (int)Math.Clamp(Math.Round(value), 0, 100) : -1;
-    internal static bool UnchangedWhisper(Sample old, Sample next) =>
-        old != null && next != null && next.Time > 0 && next.Time >= old.Time && next.Time - old.Time < 3000 &&
-        next.Severity == old.Severity && next.BrainAlert == old.BrainAlert &&
-        ValueBucket(old.Cpu) == ValueBucket(next.Cpu) && ValueBucket(old.Gpu) == ValueBucket(next.Gpu) &&
-        next.Remote == old.Remote && next.Locked == old.Locked;
 
     static void Step(Renderer ready)
     {
@@ -568,10 +619,16 @@ static unsafe partial class Shell
         }
         if (focusChanged)
         {
+            middleSlot = -1;
             focusChanged = false;
             ProtectNewFullscreen();
             if (panelOpen && !activeMenu) { HidePop(); ScheduleHide(); }
         }
+        // Age samples even while hidden. Revealing a protected or idle bar
+        // must not make the last pre-hide reading fresh again.
+        ObserveSample(s, now);
+        bool nextStale = s.Time != 0 && now - lastSampleAt >= SampleTimeoutMs;
+        if (nextStale != stale) { stale = nextStale; dirty = panelDirty = true; }
         bool suppressed = WaitingForActivity(s, now) || Suppress();
         if (suppressed != protectedScreen) { protectedScreen = suppressed; dirty = true; }
         if (hidden || App.Locked || App.Off)
@@ -606,9 +663,6 @@ static unsafe partial class Shell
         else if (coldResume) ResumeGraphics(now);
         else SwitchRenderer(false);
         if (!lite && !coldResume) SelectRenderer(compact, allowBitmap, now);
-        if (s.Time != lastSeenTime) { lastSampleAt = now; lastSeenTime = s.Time; }
-        bool nextStale = now - lastSampleAt >= 10000;
-        if (nextStale != stale) { stale = nextStale; dirty = panelDirty = true; }
         bool full = FullBar(c);
         bool wasFull = state is HorizonState.Clarity or HorizonState.Blade;
         if (full != wasFull) { dirty = true; hover = -1; }
@@ -625,14 +679,12 @@ static unsafe partial class Shell
         {
             sampleReady = false;
             if (!dirty && shown && full && s != data) dirty = true;
-            if (!dirty && shown && !full && !UnchangedWhisper(data, s))
-            {
-                // The pill does not chase every fluctuation. Alerts update immediately.
-                if (now - lastDrawAt >= 1800 || data == null || data.Severity != s.Severity || data.BrainAlert != s.BrainAlert)
-                    dirty = true;
-            }
-            if (panelOpen && s != data) panelDirty = true;
-            AlertUser(s);
+            // Changes of alarm or resource take precedence over the ordinary redraw cadence.
+            if (!dirty && shown && !full && !UnchangedWhisper(data, s, out bool immediate) &&
+                (immediate || now - lastDrawAt >= 1800)) dirty = true;
+            if (panelOpen && s != data && (!drawer.Held || HudTarget.Read(s) != renderedTarget ||
+                Math.Max(s.Severity, s.BrainAlert) != drawer.AlertLevel)) panelDirty = true;
+            if (!stale) AlertUser(s);
         }
         if (dirty || renderer == null)
         {
@@ -660,6 +712,19 @@ static unsafe partial class Shell
         if (!System.Threading.Monitor.TryEnter(App.Gate)) return false;
         try { Layout(f, p, s, App.Board, width, hovered); }
         finally { System.Threading.Monitor.Exit(App.Gate); }
+        if (stale)
+        {
+            f.Severity = 2;
+            for (int i = 0; i < f.Count; i++)
+            {
+                var item = f.Slots[i];
+                item.Label = i == 0 ? "Pulse" : Catalog.All[Catalog.Map[p.Slots[i].Id]].Name;
+                item.Value = i == 0 ? "采样中断" : "—";
+                item.CompactLabel = item.Sub = item.Unit = "";
+                item.Severity = i == 0 ? 2 : 0;
+                item.Style = "label"; item.Count = 0; item.Percent = float.NaN;
+            }
+        }
         return true;
     }
 
@@ -674,20 +739,14 @@ static unsafe partial class Shell
             {
                 retryAt = Environment.TickCount64 + 16; return;
             }
-            if (stale)
-            {
-                frame.Severity = 2;
-                frame.Slots[0].Value = "采集中断"; frame.Slots[0].Unit = ""; frame.Slots[0].Severity = 2;
-            }
+            if (panelOpen && (uint)panelSlot < (uint)frame.Count) frame.Slots[panelSlot].Selected = true;
         }
         else
         {
             frame.Width = Math.Min(HudGeometry.PillWidth, max); frame.Height = HudGeometry.PillHeight;
             frame.Theme = p.Theme; frame.Opacity = p.Opacity; frame.Refraction = p.Refraction;
-            frame.CapsuleLabel = Percent(s.Cpu); frame.CapsuleValue = Percent(s.Gpu);
-            frame.CapsuleSub = stale ? "采集中断" : "";
+            FillWhisper(frame, s, stale);
             frame.CapsuleHover = overBar;
-            frame.Severity = stale ? 2 : Math.Max(s.Severity, s.BrainAlert);
             frame.Count = 0;
         }
         frame.HorizonMode = full ? 2 : 1;
@@ -706,7 +765,7 @@ static unsafe partial class Shell
             rect = next;
             SetWindowPos(Destination, -1, next.L, next.T, next.W, next.H, 0x10);
         }
-        int radius = HudGeometry.Px(full ? p.Cut < 0 ? themes.Get(p.Theme).Cut : p.Cut : 13f, dpiScale);
+        int radius = HudGeometry.Px(full ? p.Cut < 0 ? themes.Get(p.Theme).Cut : p.Cut : HudGeometry.FoldRadius, dpiScale);
         if (resized || radius != activeRegion)
         {
             HudRegion.Apply(Destination, rect.W, rect.H, radius);

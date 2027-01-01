@@ -56,10 +56,10 @@ internal sealed unsafe class LiteRenderer : WidgetPainter
 
     private struct Glyph
     {
-        public string Text;
+        public LabelKey Text;
         public Face Font;
         public byte* Coverage;
-        public int Width, Height, Capacity, Offset, Length;
+        public int Width, Height, Capacity;
     }
 
     private Section target, mask;
@@ -163,26 +163,25 @@ internal sealed unsafe class LiteRenderer : WidgetPainter
         return prior;
     }
 
-    protected override float Measure(int column,string text,Face face,int offset=0,int length=-1)
+    protected override float Measure(int column,ReadOnlySpan<char> text,Face face)
     {
         ref Glyph run=ref glyphs[firstRun+column];
-        if (run.Text==text && run.Font==face && run.Offset==offset && run.Length==length) return run.Width/scale;
-        run.Text=null; run.Width=run.Height=0;
-        if (string.IsNullOrEmpty(text)) return 0;
+        if (run.Font==face && run.Text.Matches(text)) return run.Width/scale;
+        run.Text=default; run.Width=run.Height=0;
+        if (text.IsEmpty) return 0;
         nint previousFont=SelectFont(face);
         int w,h;
         try
         {
             fixed (char* chars=text)
             {
-                int count=Math.Min(256,length<0 ? text.Length-offset : length);
-                if (count<=0 || offset<0 || offset>text.Length-count) return 0;
+                int count=Math.Min(256,text.Length);
                 int* size=stackalloc int[2];
-                if (GetTextExtentPoint32W(mask.Dc,chars+offset,count,size)==0) return 0;
+                if (GetTextExtentPoint32W(mask.Dc,chars,count,size)==0) return 0;
                 w=Math.Clamp(size[0]+4,1,MaskWidth);
                 h=Math.Clamp(size[1]+2,1,MaskHeight);
                 int* rect=stackalloc int[4] { 0,0,w,h };
-                if (ExtTextOutW(mask.Dc,1,1,6,rect,chars+offset,(uint)count,0)==0 || GdiFlush()==0) return 0;
+                if (ExtTextOutW(mask.Dc,1,1,6,rect,chars,(uint)count,0)==0 || GdiFlush()==0) return 0;
             }
         }
         finally { SelectObject(mask.Dc,previousFont); }
@@ -210,7 +209,7 @@ internal sealed unsafe class LiteRenderer : WidgetPainter
             byte* outRow=run.Coverage+y*w;
             for (int x=0;x<w;x++) outRow[x]=(byte)(src[x]>>8);
         }
-        run.Width=w; run.Height=h; run.Text=text; run.Font=face; run.Offset=offset; run.Length=length;
+        run.Width=w; run.Height=h; run.Text.Remember(text); run.Font=face;
         return w/scale;
     }
 

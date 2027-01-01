@@ -46,10 +46,15 @@ internal static partial class Regression
                 root.GetProperty("shieldedCount").GetInt32()==2 && !root.GetProperty("governorActive").GetBoolean(),"separate CPU/memory/cap status");
         }
         var board=new TelemetryBlackboard();
+        sample.FrameEpoch=9;sample.FrameChain=19;
         board.Push(sample);
         sample.FrameEpoch=10; board.Push(sample);
-        Check(board.Fast[Catalog.Map["fps"]].Count==1,"same PID new epoch clears frame chart");
-        sample.FrameChain=20; board.Push(sample);
+        Check(board.Fast[Catalog.Map["fps"]].Count==0&&board.Fast[Catalog.Map["gpuPower"]].Count==1,
+            "same timestamp, new epoch clears the old source without counting hardware twice");
+        sample.Time+=1000; board.Push(sample);
+        Check(board.Fast[Catalog.Map["fps"]].Count==1&&board.Fast[Catalog.Map["gpuPower"]].Count==2,
+            "the first distinct reading on the new epoch restores the frame chart");
+        sample.FrameChain=20;sample.Time+=1000; board.Push(sample);
         Check(board.Fast[Catalog.Map["fps"]].Count==1 && board.Fast[Catalog.Map["gpuPower"]].Count==3,"swap chain resets frames only");
 
         var audit=new BrainAudit(folder);

@@ -702,15 +702,22 @@ internal sealed partial class PresentListener:IDisposable {
             return; // Never replay pre-transition 3s history frames into the new epoch/lease.
         }
         if(blockChain==0 && chain!=0)blockChain=chain;
-        if(truncated)blockTruncated=true;
-        if(evLoss)blockEventLoss=true;
-        if(snapEvidence==EvDeliveryDelayed)blockDeliveryDelayed=true;
-        if(isLoading!=0 || snapEvidence==EvSuspectedLoading)blockSuspectedLoading=true;
+        void MarkBatch(){
+            if(truncated)blockTruncated=true;
+            if(evLoss)blockEventLoss=true;
+            if(snapEvidence==EvDeliveryDelayed)blockDeliveryDelayed=true;
+            if(isLoading!=0 || snapEvidence==EvSuspectedLoading)blockSuspectedLoading=true;
+        }
+        MarkBatch();
         for(int i=0;i<count;i++){
             long t=stamps[i];
             if(t<=blockWatermarkQpc)continue;
             if(blockLastTs==0){blockLastTs=t;blockStartQpc=t;continue;}
             if(t<=blockLastTs)continue;
+            // A late snapshot can supply several blocks. FinalizeBlock clears
+            // the flags, so mark each new block only when its first interval
+            // arrives. A batch ending on a boundary leaves the next block clean.
+            if(blockIntervalCount==0)MarkBatch();
             double dtMs=(t-blockLastTs)*1000d/freq;
             if(dtMs>250.0)blockSuspectedLoading=true;
             blockLastTs=t;

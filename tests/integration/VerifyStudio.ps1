@@ -47,7 +47,9 @@ if($Fixture){
         $exe=Join-Path $root 'dist\Pulse.exe'
         if((Get-FileHash -LiteralPath $exe).Hash -ne (Get-Content -LiteralPath "$root\release.sha256" -Raw).Trim()){throw 'Release hash mismatch.'}
     }
-    $test=Join-Path $dir 'Pulse.exe'
+    # Use the very same binary under an unambiguous test process name.
+    # Like Pulse.Soak, this does not request a handoff from a production copy.
+    $test=Join-Path $dir 'Pulse.StudioTest.exe'
     Copy-Item -LiteralPath $exe -Destination $test
     $themes=Join-Path (Split-Path $exe -Parent) 'themes'
     if(Test-Path -LiteralPath $themes){Copy-Item -LiteralPath $themes -Destination $dir -Recurse}

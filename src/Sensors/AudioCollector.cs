@@ -10,6 +10,17 @@ internal struct AudioReading
     internal string Name="";
     internal int[] Active=[], Sounding=[];
     internal bool SessionsReady;
+    private bool attributed;
+    private int endpointVersion, sessionVersion;
+    // The sensor hub can consume this copy after a Core Audio callback. A previously
+    // complete snapshot no longer vouches for the new endpoint or session set.
+    internal readonly bool AttributionComplete => attributed && AudioCollector.Unchanged(endpointVersion, sessionVersion);
+    internal void SetAttribution(bool complete, int endpoint, int session)
+    {
+        attributed=complete;
+        endpointVersion=endpoint;
+        sessionVersion=session;
+    }
     internal double Volume=double.NaN, OutputMute=double.NaN, MicMute=double.NaN, Peak=double.NaN;
     public AudioReading() {}
     internal readonly void Publish(Sample s)
@@ -54,6 +65,8 @@ internal sealed unsafe class AudioCollector : IDisposable
     private static readonly nint[] Sinks=GC.AllocateArray<nint>(22,pinned:true);
     private static readonly nint DeviceSink, VolumeSink, SessionSink;
     private static int bindings, values, sessions;
+    internal static bool Unchanged(int endpoint,int session) =>
+        endpoint==Volatile.Read(ref bindings) && session==Volatile.Read(ref sessions);
     internal static readonly AutoResetEvent Changed=new(false);
     static AudioCollector()
     {
@@ -183,6 +196,7 @@ internal sealed unsafe class AudioCollector : IDisposable
     readonly nint[] managers=new nint[12];
     readonly bool[] registered=new bool[12];
     int managerCount,controlCount,sessionVersion;
+    bool allEndpoints,allControls;
     long refreshSessions;
     static nint Interface(nint ptr,Guid id)
     {
@@ -191,13 +205,15 @@ internal sealed unsafe class AudioCollector : IDisposable
     }
     void OpenSessions()
     {
+        allEndpoints=false;
         nint endpoints=0;
         if(((delegate* unmanaged<nint,int,uint,nint*,int>)Method(devices,3))(devices,0,1,&endpoints)<0||endpoints==0)return;
         try
         {
             uint count=0;
             if(((delegate* unmanaged<nint,uint*,int>)Method(endpoints,3))(endpoints,&count)<0)return;
-            for(uint i=0;i<Math.Min(count,12u);i++)
+            bool complete=count>0 && count<=managers.Length;
+            for(uint i=0;i<Math.Min(count,(uint)managers.Length);i++)
             {
                 nint device=0;
                 if(((delegate* unmanaged<nint,uint,nint*,int>)Method(endpoints,4))(endpoints,i,&device)<0||device==0)continue;
@@ -206,10 +222,12 @@ internal sealed unsafe class AudioCollector : IDisposable
                     var manager=Activate(device,SessionManagerId);
                     if(manager==0)continue;
                     managers[managerCount]=manager;
-                    registered[managerCount++]=Hook(manager,6,SessionSink)>=0;
+                    registered[managerCount]=Hook(manager,6,SessionSink)>=0;
+                    complete&=registered[managerCount++];
                 }
                 finally {Drop(ref device);}
             }
+            allEndpoints=complete && managerCount==count;
         }
         finally {Drop(ref endpoints);}
         refreshSessions=0;
@@ -227,31 +245,37 @@ internal sealed unsafe class AudioCollector : IDisposable
             if(registered[i])Hook(managers[i],7,SessionSink);
             Drop(ref managers[i]);
         }
-        managerCount=0;refreshSessions=0;
+        managerCount=0;refreshSessions=0;allEndpoints=allControls=false;
     }
     void DiscoverSessions(long now)
     {
         sessionVersion=Volatile.Read(ref sessions);
-        ReleaseControls();reading.SessionsReady=false;
+        ReleaseControls();reading.SessionsReady=false;allControls=true;
         refreshSessions=now+15000;
-        for(int i=0;i<managerCount&&controlCount<controls.Length;i++)
+        // Count remaining endpoints even at capacity. Exactly 96 sessions with
+        // no further entries is a full snapshot, a 97th session is truncation.
+        for(int i=0;i<managerCount;i++)
         {
             nint manager=managers[i],list=0;
             if(!registered[i])refreshSessions=now+3000;
-            if(((delegate* unmanaged<nint,nint*,int>)Method(manager,5))(manager,&list)<0||list==0)continue;
+            if(((delegate* unmanaged<nint,nint*,int>)Method(manager,5))(manager,&list)<0||list==0)
+            {allControls=false;continue;}
             try
             {
                 int count=0;
-                if(((delegate* unmanaged<nint,int*,int>)Method(list,3))(list,&count)<0)continue;
+                if(((delegate* unmanaged<nint,int*,int>)Method(list,3))(list,&count)<0 || count<0)
+                {allControls=false;continue;}
                 reading.SessionsReady=true;
+                if(count>controls.Length-controlCount)allControls=false;
                 for(int j=0;j<Math.Min(count,128)&&controlCount<controls.Length;j++)
                 {
                     nint raw=0;
-                    if(((delegate* unmanaged<nint,int,nint*,int>)Method(list,4))(list,j,&raw)<0||raw==0)continue;
+                    if(((delegate* unmanaged<nint,int,nint*,int>)Method(list,4))(list,j,&raw)<0||raw==0)
+                    {allControls=false;continue;}
                     try
                     {
                         nint ctl=Interface(raw,SessionControl2Id);
-                        if(ctl==0)continue;
+                        if(ctl==0){allControls=false;continue;}
                         controls[controlCount++]=new Session{Control=ctl,Meter=Interface(raw,MeterId)};
                     }
                     finally {Drop(ref raw);}
@@ -261,21 +285,29 @@ internal sealed unsafe class AudioCollector : IDisposable
         }
     }
     static int[] Copy(ReadOnlySpan<int> set,int[] old)=>set.SequenceEqual(old)?old:set.ToArray();
-    void ReadSessions(long now)
+    bool ReadSessions(long now)
     {
         if(now>=refreshSessions||sessionVersion!=Volatile.Read(ref sessions))DiscoverSessions(now);
         Span<int> active=stackalloc int[96],audible=stackalloc int[96];
         int a=0,b=0;
+        bool complete=deviceRegistered && allEndpoints && allControls && reading.SessionsReady;
         for(int i=0;i<controlCount;i++)
         {
             nint ctl=controls[i].Control;
             int state=0,pid=0;
-            if(((delegate* unmanaged<nint,int*,int>)Method(ctl,3))(ctl,&state)<0||state!=1||
-               ((delegate* unmanaged<nint,int*,int>)Method(ctl,14))(ctl,&pid)<0||pid<=0)continue;
+            int stateResult=((delegate* unmanaged<nint,int*,int>)Method(ctl,3))(ctl,&state);
+            if(stateResult!=0 || state is <0 or >2)complete=false;
+            if(stateResult<0 || state!=1)continue;
+            int pidResult=((delegate* unmanaged<nint,int*,int>)Method(ctl,14))(ctl,&pid);
+            // AUDCLNT_S_NO_SINGLE_PROCESS returns a positive success status and
+            // only the creator's PID. Keep protecting it, but never infer exclusivity.
+            if(pidResult!=0 || pid<=0)complete=false;
+            if(pidResult<0 || pid<=0)continue;
             if(!active[..a].Contains(pid))active[a++]=pid;
             if(ReadScaled(controls[i].Meter,3)>0.02&&!audible[..b].Contains(pid))audible[b++]=pid;
         }
         reading.Active=Copy(active[..a],reading.Active);reading.Sounding=Copy(audible[..b],reading.Sounding);
+        return complete;
     }
 
     private void Reset()
@@ -346,8 +378,10 @@ internal sealed unsafe class AudioCollector : IDisposable
             checkVolume=now+((output!=0 && !outputRegistered || mic!=0 && !micRegistered)?1000:30000);
             if(output!=0 && !double.IsFinite(reading.Volume) || mic!=0 && !double.IsFinite(reading.MicMute)) checkBindings=now+1000;
         }
-        ReadSessions(now);
+        bool complete=ReadSessions(now);
         reading.Peak=ReadScaled(meter,3); // Previous render period only. Never samples the microphone.
+        reading.SetAttribution(complete && (reading.Peak is >=0 and <.20 ||
+            double.IsFinite(reading.Peak) && reading.Sounding.Length>0),lastBinding,sessionVersion);
         if(meter!=0 && !double.IsFinite(reading.Peak)) checkBindings=now+1000;
         return reading;
     }

@@ -199,8 +199,25 @@ static unsafe partial class App
     static int lastSeverity=-1;
     static string lastWarning="",previousFile="";
     static readonly StringBuilder csv=new(2048);
-    static readonly string columns="Time,Scene,Alert,Source,"+string.Join(',',Catalog.All.Select(m=>m.Id))+",gameForeground,cpuStamp,gpuPowerStamp,gpuLoadStamp,gpuTempStamp,gpuDriverStamp,packingCount,antiHijackCount,shieldedCount,pendingCount,governorActive,governorRatePct,batchRisk,verifiedBlocks,videoActive,videoInFocus,overlayProtected,decodeProcesses,audioSessions,activityReady,learnedWindows,feedbackCount";
+    static readonly string columns="Time,Scene,Alert,Source,"+string.Join(',',Catalog.All.Select(m=>m.Id))+",gameForeground,cpuStamp,gpuPowerStamp,gpuLoadStamp,gpuTempStamp,gpuDriverStamp,packingCount,antiHijackCount,shieldedCount,pendingCount,governorActive,governorRatePct,batchRisk,verifiedBlocks,videoActive,videoInFocus,overlayProtected,decodeProcesses,audioSessions,activityReady,learnedWindows,feedbackCount,baselineWindows,yieldWindows,efficiencyWindows,competitionState,competitionMs,competitionRequiredMs,limitGiB,forecastSpan,signalMask,headroomMiB";
 
+    internal static void AppendSampleMetrics(StringBuilder b,Sample s,Span<char> cell){
+        bool current=s.HasCurrentFrames;
+        b.Append(s.ForegroundFrames&&!current
+            ? (s.InvalidContext||s.Evidence==FrameEvidence.ForegroundChanged?"前台身份未确认":"前台帧已过期") : s.FrameSource);
+        foreach(var metric in Catalog.All){
+            b.Append(',');
+            if(metric.Frame&&!current)continue;
+            double v=metric.Get(s);
+            if(!double.IsFinite(v))continue;
+            // Quantile ordering, small stutter/DPC values and the 95% commit
+            // boundary matter when reading the same log back in Studio.
+            string format=metric.Id=="commit"?"R":metric.Frame||metric.MediaFrame||
+                metric.Id is "dpc" or "available"?"G9":"0.##";
+            if(v.TryFormat(cell,out int n,format,System.Globalization.CultureInfo.InvariantCulture))b.Append(cell[..n]);
+            else b.Append(v.ToString(format,System.Globalization.CultureInfo.InvariantCulture));
+        }
+    }
     internal static void Log(Sample s,long tick){
         bool changed=tick>=nextTransition && StateChanged(lastPublished,s);
         if(changed){lastPublished=s;nextTransition=tick+2000;}
@@ -258,6 +275,12 @@ static unsafe partial class App
                 AudioGlitches={s.AudioGlitches}
                 Learning={s.LearningStage}
                 LearnedWindows={s.LearnedWindows}
+                BaselineWindows={s.BaselineWindows}
+                YieldWindows={s.YieldWindows}
+                EfficiencyWindows={s.EfficiencyWindows}
+                Competition={s.CompetitionState}
+                CompetitionMs={s.CompetitionMs}
+                CompetitionRequiredMs={s.CompetitionRequiredMs}
                 Feedback={s.NegativeFeedback}
                 Time={DateTime.Now:O}
                 Samples={TickCount}
@@ -267,6 +290,8 @@ static unsafe partial class App
                 {hud?.Status??"Visible=False"}
                 CPU={s.CpuTemp}
                 CPUStamp={s.CpuStamp}
+                CPUSource={s.CpuSource}
+                CPUThermalStatus={(s.CpuStamp > 0 ? s.Throttled.ToString() : "Unknown")}
                 GPU={s.GpuTemp}
                 GpuPowerAgeMs={s.GpuPowerAgeMs}
                 Disk1={s.Disk1Temp}
@@ -286,6 +311,9 @@ static unsafe partial class App
                 Packing={s.PackingCount}
                 AntiHijack={s.AntiHijackCount}
                 Shielded={s.ShieldedCount}
+                GameMemory={Config.Brain.GameMemory}
+                MemoryAudioKnown={s.AudioAttributionComplete}
+                OwnHeap={IdleHeap.Status}
                 Pending={s.PendingCount}
                 RateLimited={s.GovernorActive}
                 GovernorPct={s.GovernorRatePct}
@@ -324,14 +352,9 @@ static unsafe partial class App
             previousFile=target;
             var b=csv.Clear();
             if(!File.Exists(target))b.Append(columns).AppendLine();
-            b.Append(measuredAt.ToString("O")).Append(',').Append(s.Scene).Append(',').Append(s.Severity).Append(',').Append(s.FrameSource);
+            b.Append(measuredAt.ToString("O")).Append(',').Append(s.Scene).Append(',').Append(s.Severity).Append(',');
             Span<char> cell=stackalloc char[40];
-            foreach(var metric in Catalog.All){
-                double v=metric.Get(s);b.Append(',');
-                if(!double.IsFinite(v)||metric.Frame&&!s.ForegroundFrames)continue;
-                if(v.TryFormat(cell,out int n,"0.##",System.Globalization.CultureInfo.InvariantCulture))b.Append(cell[..n]);
-                else b.Append(v.ToString("0.##",System.Globalization.CultureInfo.InvariantCulture));
-            }
+            AppendSampleMetrics(b,s,cell);
             b.Append(s.GameForeground?",1":",0").Append(',').Append(s.CpuStamp).Append(',').Append(s.GpuPowerStamp)
                 .Append(',').Append(s.GpuLoadStamp).Append(',').Append(s.GpuTempStamp).Append(',').Append(s.GpuDriverStamp)
                 .Append(',').Append(s.PackingCount).Append(',').Append(s.AntiHijackCount).Append(',').Append(s.ShieldedCount)
@@ -339,7 +362,14 @@ static unsafe partial class App
                 .Append(',').Append(s.BatchRisk.ToString("0.000",System.Globalization.CultureInfo.InvariantCulture)).Append(',').Append(s.VerifiedBlocks)
                 .Append(s.VideoActive?",1":",0").Append(s.VideoInFocus?",1":",0").Append(s.OverlayProtected?",1":",0")
                 .Append(',').Append(s.DecodeProcessCount).Append(',').Append(s.AudioSessionCount).Append(s.ActivityStamp>0?",1":",0")
-                .Append(',').Append(s.LearnedWindows).Append(',').Append(s.NegativeFeedback);
+                .Append(',').Append(s.LearnedWindows).Append(',').Append(s.NegativeFeedback)
+                .Append(',').Append(s.BaselineWindows).Append(',').Append(s.YieldWindows).Append(',').Append(s.EfficiencyWindows)
+                .Append(',').Append(s.CompetitionState).Append(',').Append(s.CompetitionMs).Append(',').Append(s.CompetitionRequiredMs)
+                .Append(',');
+            if(double.IsFinite(s.Limit)&&s.Limit.TryFormat(cell,out int size,"0.###",System.Globalization.CultureInfo.InvariantCulture))b.Append(cell[..size]);
+            b.Append(',').Append(s.ForecastSpan).Append(',').Append(TelemetryBlackboard.Signal(s)).Append(',');
+            double room=1024*TelemetryBlackboard.CommitRoom(s);
+            if(double.IsFinite(room)&&room.TryFormat(cell,out int count,"0.########",System.Globalization.CultureInfo.InvariantCulture))b.Append(cell[..count]);
             File.AppendAllText(target,b.AppendLine().ToString(),Encoding.UTF8);
             if(lastSeverity!=s.Severity||lastWarning!=s.Warning)Append("alerts.log",$"{DateTime.Now:s} L{s.Severity} {s.Warning} {s.Detail}\n",1048576);
             lastSeverity=s.Severity;lastWarning=s.Warning;

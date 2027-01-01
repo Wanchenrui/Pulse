@@ -8,9 +8,35 @@
     <JsonSerializerIsReflectionEnabledByDefault>false</JsonSerializerIsReflectionEnabledByDefault>
     <NoWarn>CS0649;CS0169</NoWarn>
   </PropertyGroup>
+  <!-- Explicit opt-in. The normal console fixture keeps its existing identity,
+       input markers, update simulation and layout files. -->
+  <PropertyGroup Condition="'$(StudioDemo)' == 'true'">
+    <DefineConstants>$(DefineConstants);STUDIO_DEMO</DefineConstants>
+    <OutputType>WinExe</OutputType>
+    <RootNamespace>Pulse</RootNamespace>
+    <AssemblyName>Pulse.StudioDemo</AssemblyName>
+    <ApplicationIcon>../../Pulse.ico</ApplicationIcon>
+    <ApplicationManifest>../../pulse.manifest</ApplicationManifest>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>true</SelfContained>
+    <PublishAot>true</PublishAot>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <OptimizationPreference>Size</OptimizationPreference>
+    <IlcOptimizationPreference>Size</IlcOptimizationPreference>
+    <IlcFoldIdenticalMethodBodies>true</IlcFoldIdenticalMethodBodies>
+    <DebugType>none</DebugType>
+    <DebugSymbols>false</DebugSymbols>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <EnableSourceControlManagerQueries>false</EnableSourceControlManagerQueries>
+    <EnableSourceLink>false</EnableSourceLink>
+  </PropertyGroup>
   <ItemGroup>
-    <Compile Include="Fixture.cs;../../src/Studio.cs;../../src/Studio/*.cs;../../src/Model.cs;../../src/Catalog.cs;../../src/Brain/BrainModel.cs;../../src/Brain/RuleBook.cs;../../src/Sensors/SensorSample.cs;../../src/Core/Contracts.cs;../../src/Core/SeqLockBus.cs;../../src/Graphics/BarFrame.cs;../../src/Graphics/ThemeManifest.cs"/>
+    <Compile Include="Fixture.cs;../../src/Frames.cs;../../src/Studio.cs;../../src/Studio/*.cs;../../src/Model.cs;../../src/Catalog.cs;../../src/Brain/BrainModel.cs;../../src/Brain/CommitAccounts.cs;../../src/Brain/RuleBook.cs;../../src/Sensors/SensorSample.cs;../../src/Core/Contracts.cs;../../src/Core/SeqLockBus.cs;../../src/Graphics/BarFrame.cs;../../src/Graphics/ThemeManifest.cs"/>
     <EmbeddedResource Include="../../web/*" LogicalName="Pulse.web.%(Filename)%(Extension)" />
-    <None Include="../../themes/*.json" Link="themes/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../themes/*.json" Link="themes/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" Condition="'$(StudioDemo)' != 'true'" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(StudioDemo)' == 'true'">
+    <Compile Remove="../../src/Brain/CommitAccounts.cs" />
+    <LinkerArg Include="/Brepro" />
   </ItemGroup>
 </Project>

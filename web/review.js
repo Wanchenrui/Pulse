@@ -29,14 +29,27 @@ const feedbackReview=(()=>{
       if(Math.abs(samples[i][0]-age)<=Math.abs(samples[index][0]-age))index=i;
     return index;
   }
-  function select(i){
-    if(!record||i<0||i>=samples.length||current===i)return;
+  function select(i,link=null){
+    if(!record||i<0||i>=samples.length)return;
     current=i;
     const p=samples[i], flags=p[9], at=relative(p[0]);
     slider.value=i;
+    $('#reviewPrev').disabled=i===0;
+    $('#reviewNext').disabled=i===samples.length-1;
     slider.setAttribute('aria-valuetext',at);
     $('#reviewAt').textContent=at;
     $('#reviewIndex').textContent=(i+1)+' / '+samples.length;
+    const proximity=$('#reviewGapAt');
+    proximity.hidden=!link;
+    if(link){
+      const delta=link.end-p[0],duration=Math.abs(delta);
+      const text=duration<1?'与结束时刻重合':
+        '在间隔结束'+(delta>0?'后 ':'前 ')+(duration<100?duration+' ms':num(duration/1000,2)+' 秒');
+      proximity.textContent=link.name+'最长间隔 '+metric(link.duration)+'。最近的采样'+text+'。';
+    }else proximity.textContent='';
+    for(const el of chart.querySelectorAll('[data-gap]'))el.classList.toggle('inspecting',el.dataset.gap===link?.name);
+    for(const el of $('#reviewPeaks').querySelectorAll('button'))
+      el.setAttribute('aria-pressed',String(el.dataset.stream===link?.name));
     const data=[
       ['播放 P99',metric(p[1])],['前台 P99',metric(p[2])],
       ['性能核',unit(p[3],10,'%')],['GPU',unit(p[4],10,'%')],
@@ -50,7 +63,7 @@ const feedbackReview=(()=>{
     chart.style.setProperty('--cursor',xs(p[0])+'%');
     for(const el of chart.querySelectorAll('[data-idx]'))el.classList.toggle('picked',Number(el.dataset.idx)===i);
   }
-  function lane(name,key,color,base,unit,gap){
+  function lane(name,key,color,base,unit){
     const maximum=Math.max(base,...samples.map(p=>p[key]));
     const ceiling=maximum>base?Math.ceil(maximum/100)*100:base;
     let bars='', any=false;
@@ -59,15 +72,22 @@ const feedbackReview=(()=>{
       any=true;
       bars+='<i data-idx="'+i+'" style="left:'+xs(p[0])+'%;height:'+Math.min(100,p[key]/ceiling*100)+'%"></i>';
     }
-    let event='';
-    if(gap)event='<span aria-hidden="true" class="review-interval" style="left:'+xs(gap[1]+gap[0]/10)+'%;width:'+gap[0]/1500+'%"></span>';
     return '<div class="review-lane" style="--series:var(--'+color+')"><div>'+name+
       '<small>'+(any?'0 – '+num(ceiling/10,1)+unit:'无数据')+'</small></div>'+
-      '<div class="review-rail" aria-hidden="true">'+bars+event+'</div></div>';
+      '<div class="review-rail" aria-hidden="true">'+bars+'</div></div>';
+  }
+  function gapLane(name,gap,tone){
+    if(!gap)return '';
+    const end=xs(gap[1]),start=xs(gap[1]+gap[0]/10);
+    const hint=name+'最长间隔 '+metric(gap[0])+'，'+relative(gap[1])+'结束。查看附近的采样';
+    return '<div class="review-lane gap-lane" style="--series:var(--'+tone+')" data-gap="'+name+'">'+
+      '<span>'+name+'最长</span><div class="review-rail">'+
+      '<button type="button" class="review-interval" style="right:'+(100-end)+'%;width:'+(end-start)+'%" title="'+hint+'" '+
+      'data-stream="'+name+'" data-age="'+gap[1]+'" data-duration="'+gap[0]+'" aria-label="'+hint+'"></button></div></div>';
   }
   function metricCard(label,value,note,pair){
     const tag=pair?'button':'div';
-    return '<'+tag+(pair?' type="button" data-age="'+pair[1]+'" title="跳到间隔结束附近的采样"':'')+'>'+
+    return '<'+tag+(pair?' type="button" data-stream="'+label.slice(0,2)+'" data-age="'+pair[1]+'" data-duration="'+pair[0]+'" title="跳到间隔结束附近的采样"':'')+'>'+
       '<span>'+label+(pair?' ↘':'')+'</span><strong>'+value+'</strong><small>'+note+'</small></'+tag+'>';
   }
   function peak(label,pair,note){
@@ -79,6 +99,7 @@ const feedbackReview=(()=>{
     record=item;
     samples=item.replay.points;
     pick.value=item.time;
+    $('#latestReview').hidden=item.time===records[0]?.time;
     const media=interval(item.replay.mediaGap), front=interval(item.replay.foregroundGap);
     const audio=samples.filter(p=>p[7]>=0);
     const active=samples.filter(p=>p[9]&1).length;
@@ -86,18 +107,27 @@ const feedbackReview=(()=>{
       metricCard('进程调整',active+' / '+samples.length,'涉及调整的采样数')+
       metricCard('新增音频中断',audio.length?audio.reduce((n,p)=>n+p[7],0)+' 次':'缺测',audio.length?audio.length+' 段连续观测':'无可比较的连续读数');
     $('#reviewCount').textContent=samples.length+' 条采样';
-    chart.innerHTML=lane('播放 P99',1,'accent',500,' ms',media)+lane('前台 P99',2,'rail',500,' ms',front)+
-      lane('性能核',3,'purple',1000,'%',null)+lane('GPU',4,'aqua',1000,'%',null)+
+    chart.innerHTML=gapLane('播放',media,'accent')+gapLane('前台',front,'rail')+
+      lane('播放 P99',1,'accent',500,' ms')+lane('前台 P99',2,'rail',500,' ms')+
+      lane('性能核',3,'purple',1000,'%')+lane('GPU',4,'aqua',1000,'%')+
       '<div class="review-axis"><span>−15 秒</span><span>−10</span><span>−5</span><span>反馈</span></div>';
-    $('#reviewNotice').textContent=(media||front?'金色标记是同一来源已捕获的最长提交间隔，点击上方间隔可定位附近的采样。':'')+
-      '柱高表示采样时的读数。暂停、切流和等待内容都可能拉长提交间隔，无法仅凭这些数据判定卡顿原因。';
+    $('#reviewNotice').textContent=(media||front?'短线表示单次最长提交间隔，圆点是它的结束时刻。下方两排柱子显示各次采样的 P99。':'')+
+      '暂停、切流和缓冲都可能拉长间隔，单凭这组读数无法判定原因。';
     slider.max=samples.length-1; slider.disabled=samples.length===1;
     current=-1;
-    select(media?nearest(media[1]):front?nearest(front[1]):samples.length-1);
+    const first=$('#reviewPeaks button[data-age]');
+    if(first)jump(first);
+    else select(samples.length-1);
+  }
+  function jump(button){
+    const end=Number(button.dataset.age), duration=Number(button.dataset.duration);
+    select(nearest(end),{name:button.dataset.stream,end,duration});
   }
   pick.addEventListener('change',()=>{const entry=records.find(r=>r.time===pick.value);if(entry)load(entry)});
   slider.addEventListener('input',()=>select(Number(slider.value)));
   chart.addEventListener('click',e=>{
+    const gap=e.target.closest('[data-age]');
+    if(gap&&record){jump(gap);return}
     const rail=e.target.closest('.review-rail');
     if(!rail||!record)return;
     const bounds=rail.getBoundingClientRect();
@@ -105,17 +135,58 @@ const feedbackReview=(()=>{
   });
   $('#reviewPeaks').addEventListener('click',e=>{
     const button=e.target.closest('[data-age]');
-    if(button&&record)select(nearest(Number(button.dataset.age)));
+    if(button&&record)jump(button);
   });
-  return {update(items){
-    const prior=records[0]?.time, selected=record?.time;
+  function show(item){
+    if(!valid(item))return;
+    load(item);
+    box.scrollIntoView({block:'start'});
+    const focus=slider.disabled?pick:slider;
+    focus.focus({preventScroll:true});
+    const r=focus.getBoundingClientRect();
+    if(r.bottom>innerHeight-12||r.top<0)focus.scrollIntoView({block:'center'});
+  }
+  function summary(item){
+    const {points,mediaGap,foregroundGap}=item.replay;
+    const field=pair=>interval(pair)?metric(pair[0]):'缺测';
+    return ['反馈前 15 秒 · '+points.length+' 条采样 · '+points.filter(p=>p[9]&1).length+' 条涉及调整',
+      '最长提交间隔　播放 '+field(mediaGap)+' · 前台 '+field(foregroundGap)];
+  }
+  function exportReplay(){
+    if(!valid(record))return;
+    // Age is relative to the feedback, not the timestamp of the later log write.
+    const columns=['TraceTimeISO','AgeMs','MediaP99ms','ForegroundP99ms','PCorePct','GpuPct',
+      'CommitPct','DownloadKiBps','AudioGlitches','Renders','Flags','ThermalStage'];
+    const iso=new Date(record.time).toISOString();
+    const rows=samples.map(p=>[iso,...p.map((v,i)=>v<0||((i===1||i===2)&&v===0)?'':i>0&&i<6?v/10:v)]);
+    PulseResearch.downloadTable(columns,rows,'Pulse-feedback-'+Date.parse(record.time)+'.csv');
+    toast('已导出反馈前 '+samples.length+' 条采样，缺测项留空');
+  }
+  $('#reviewCsv').onclick=exportReplay;
+  $('#latestReview').onclick=()=>{if(records.length)show(records[0])};
+  function advanceBy(step,button){
+    select(current+step);
+    if(button.disabled)(slider.disabled?pick:slider).focus({preventScroll:true});
+  }
+  $('#reviewPrev').onclick=e=>advanceBy(-1,e.currentTarget);
+  $('#reviewNext').onclick=e=>advanceBy(1,e.currentTarget);
+  let preferNew=false;
+  return {valid,show,summary,expectNew(){preferNew=true},update(items){
+    const prior=records[0]?.time,selected=record?.time;
     const next=items.filter(valid);
     if(!next.length){records=[];record=null;samples=[];box.hidden=true;return}
     box.hidden=false;
     if(next.length===records.length&&next.every((r,i)=>r.time===records[i].time))return;
     records=next;
     pick.replaceChildren(...records.map((r,i)=>new Option((i===0?'最近 · ':'')+clock(r.time,true),stamp(r))));
-    if(prior===records[0].time&&records.some(r=>r.time===selected)){pick.value=selected;return}
+    const accepting=preferNew&&prior!==records[0].time;
+    if(accepting)preferNew=false;
+    if(!accepting&&records.some(r=>r.time===selected)){
+      pick.value=selected;
+      $('#latestReview').hidden=selected===records[0].time;
+      return;
+    }
     load(records[0]);
   }};
 })();
+

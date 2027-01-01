@@ -1,5 +1,6 @@
 using System;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 
 namespace Pulse;
 
@@ -8,7 +9,7 @@ internal abstract partial class WidgetPainter : IDisposable
     protected static Vector4 Rgba(uint c, float a = 1) =>
         new(((c >> 16) & 255) / 255f, ((c >> 8) & 255) / 255f, (c & 255) / 255f, a);
 
-    protected enum Face : int { Heading, Caption, Value, Compact, Unit, Detail, Body, Title, Big, Pill, Count }
+    protected enum Face : int { Heading, Caption, Value, Compact, Unit, Detail, Body, Title, Big, Pill, Narrow, Count }
     protected ThemeManifest theme = new(0);
     protected int firstRun;
     protected float opacity = 1;
@@ -36,23 +37,39 @@ internal abstract partial class WidgetPainter : IDisposable
         };
         size = face switch
         {
-            Face.Heading => 11.5f, Face.Caption => 11.5f,
-            Face.Value => 17.5f, Face.Compact => 14f,
-            Face.Unit => 11.5f, Face.Detail => 11f, Face.Body => 12.5f,
-            Face.Title => 14f, Face.Big => 21.5f, Face.Pill => 13.5f,
+            Face.Heading => 11.5f, Face.Caption => 12f,
+            Face.Value => 18f, Face.Compact => 14.5f,
+            Face.Unit => 11.5f, Face.Detail => 11.5f, Face.Body => 13f,
+            Face.Title => 14f, Face.Big => 23f, Face.Pill => 15f, Face.Narrow => 10.5f,
             _ => 12f
         };
         weight = face switch
         {
-            Face.Unit or Face.Detail or Face.Body or Face.Heading => 400,
-            Face.Title or Face.Value or Face.Big or Face.Pill => 600,
+            Face.Detail or Face.Body or Face.Unit => 400,
+            Face.Title => 600,
             _ => 500
         };
     }
 
     protected WidgetPainter(nint window) { hwnd = window; }
     public abstract void Dispose();
-    protected abstract float Measure(int column, string text, Face face, int offset = 0, int length = -1);
+    // Keep short labels by value. Drawer scrubbing formats each changing
+    // number and timestamp on the stack. Never retain pointers into it, or
+    // use a lossy hash to decide if an old CPU/GPU reading can be reused.
+    protected struct LabelKey
+    {
+        [InlineArray(48)] private struct Buffer { private char first; }
+        private Buffer chars;
+        private int length;
+        public bool Matches(ReadOnlySpan<char> value) =>
+            length > 0 && length == value.Length && value.SequenceEqual(chars[..length]);
+        public void Remember(ReadOnlySpan<char> value)
+        {
+            // Longer labels are measured in full, but are not cached.
+            length = value.TryCopyTo(chars) ? value.Length : 0;
+        }
+    }
+    protected abstract float Measure(int column, ReadOnlySpan<char> text, Face face);
     protected abstract void Text(int column, float left, float mid, float widthLimit, uint color, int align = 0);
     protected abstract void Line(float x, float y, float u, float v, uint c, float stroke = 1, float a = 1);
     protected abstract void Box(float x, float y, float w, float h, uint c, float a = 1, float radius = 0);
@@ -73,13 +90,14 @@ internal abstract partial class WidgetPainter : IDisposable
     private int lastCount = -1, lastMode = -1, lastSeverity = -1;
     private float lastRadius = -1, lastHighlight = -1, lastOpacity = -1, lastScale = -1;
     private bool drawing, validFrame;
-    private bool lastHover;
-    private string lastCapLabel = "", lastCapValue = "", lastCapSub = "";
+    private bool lastHover, lastBottom;
+    private string lastCapLabel = "", lastCapValue = "", lastCapSub = "", lastCapUnit = "";
 
     private struct CellState
     {
         public int X, Width, Percent, Severity;
-        public bool Hover;
+        public bool Hover, Selected, IsGuard;
+        public byte Channel;
         public ulong Chart;
         public string Label, Value, Unit, Sub, Style, CompactLabel;
         public bool Changed(BarSlot slot)
@@ -93,10 +111,12 @@ internal abstract partial class WidgetPainter : IDisposable
                     chart = unchecked((chart ^ (uint)(Quantize(slot.History[i]) + 2)) * 1099511628211ul);
             }
             if (X == slot.X && Width == slot.Width && Percent == percent && Severity == slot.Severity &&
-                Hover == slot.Hover && Chart == chart && Label == slot.Label && Value == slot.Value &&
+                Hover == slot.Hover && Selected == slot.Selected && IsGuard == slot.IsGuard && Channel == slot.Channel &&
+                Chart == chart && Label == slot.Label && Value == slot.Value &&
                 Unit == slot.Unit && Sub == slot.Sub && Style == slot.Style && CompactLabel == slot.CompactLabel) return false;
             X = slot.X; Width = slot.Width; Percent = percent; Severity = slot.Severity;
             Hover = slot.Hover; Chart = chart; Label = slot.Label; Value = slot.Value;
+            Selected = slot.Selected; IsGuard = slot.IsGuard; Channel = slot.Channel;
             Unit = slot.Unit; Sub = slot.Sub; Style = slot.Style; CompactLabel = slot.CompactLabel;
             return true;
         }
@@ -131,8 +151,8 @@ internal abstract partial class WidgetPainter : IDisposable
         scale = f.DpiScale > 0 && float.IsFinite(f.DpiScale) ? f.DpiScale : height / logicalHeight;
         opacity = mode == 3 ? MathF.Max(theme.Opacity, .98f) : Limit(f.Opacity, theme.Opacity, .18f, 1);
         if (f.Remote) opacity = MathF.Max(opacity, .95f);
-        float radius = mode == 1 ? HudGeometry.PillHeight / 2f :
-            mode == 3 ? 18f : Limit(f.Cut, theme.Cut, 0, 24);
+        float radius = mode == 1 ? HudGeometry.FoldRadius :
+            mode == 3 ? HudGeometry.PanelRadius : Limit(f.Cut, theme.Cut, 0, 24);
         float highlight = Limit(f.Refraction, theme.Refraction, 0, 2);
         isLight = theme.Kind == 1;
         ink = theme.Primary; secondary = theme.Secondary; rail = theme.Rail;
@@ -151,7 +171,9 @@ internal abstract partial class WidgetPainter : IDisposable
         if (mode == 1 || mode == 3)
         {
             bool paint = fresh || mode == 3 || lastSeverity != f.Severity || lastCapLabel != f.CapsuleLabel ||
-                lastCapValue != f.CapsuleValue || lastCapSub != f.CapsuleSub || lastHover != f.CapsuleHover;
+                lastCapValue != f.CapsuleValue || lastCapSub != f.CapsuleSub || lastCapUnit != f.CapsuleUnit ||
+                lastHover != f.CapsuleHover ||
+                lastBottom != f.BottomAnchored;
             if (paint)
             {
                 RestoreAll();
@@ -164,7 +186,9 @@ internal abstract partial class WidgetPainter : IDisposable
                 }
                 finally { End(); }
                 lastCapLabel = f.CapsuleLabel; lastCapValue = f.CapsuleValue;
-                lastCapSub = f.CapsuleSub; lastHover = f.CapsuleHover; lastSeverity = f.Severity;
+                lastCapSub = f.CapsuleSub; lastCapUnit = f.CapsuleUnit;
+                lastHover = f.CapsuleHover; lastSeverity = f.Severity;
+                lastBottom = f.BottomAnchored;
             }
             lastCount = -1;
             Present(paint, visible);

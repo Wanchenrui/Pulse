@@ -9,6 +9,8 @@ namespace Pulse;
 internal sealed class HardwareEvent { }
 internal sealed class PulseSnapshot { }
 internal sealed class HudReport { }
+// Test-only status for Shell.Status(). Graphics probes never start heap maintenance.
+internal static class IdleHeap { internal static string Status => "0,idle"; }
 internal static class SensorHub { internal static string ValidateTargets(string direct, string proxy) => null; }
 internal static class BrainEngine { internal static string Validate(BrainConfig c) => null; }
 internal static class Studio
@@ -27,6 +29,7 @@ internal static class App
     public static bool Testing = true, Offscreen = true, Locked, Off, Ending;
     public static Settings Config = new();
     public static Sample Latest = new() { Time=1000, Cpu=18, Gpu=42, CpuTemp=48, CpuMHz=5300, CpuPower=71,
+        CpuStamp=1000, CpuSource="HWiNFO · DTS", RuleFlags=5,
         PCore=22,ECore=10, GpuTemp=51, Battery=91,Memory=57, VramUsed=8, VramTotal=12, Severity=2,
         LearningTarget="sample-worker.exe",LearningTargetId="301ffcb3ab5940078d2e4c6d4f14d0ab", BrainStatus="正在观察", Warning="内存紧张", SceneName="桌面" };
     public static readonly SeqLockBus Bus = new();
@@ -383,6 +386,7 @@ static unsafe partial class Shell
             if (args.Contains("residency")) return Residency();
             Cycle(false,true); Cycle(false); Cycle(true);
             VerifyInputEdges();
+            VerifyReadout();
             MeasureMaterials();
             nint foreground=GetForegroundWindow();
             Check(foreground==0 || foreground!=BarWindow && foreground!=Handle && foreground!=panel, "no activation");

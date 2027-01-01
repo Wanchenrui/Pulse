@@ -127,14 +127,14 @@ internal sealed class CommitKalman
 /// <summary>
 /// Reversible cold-page hint. No trim, heap purge or forced eviction. Admission requires
 /// persistent physical pressure, stable attribution, quiet storage and no interactive playback.
-/// Only one target is held at a time. A safety signal overrides the minimum hold immediately.
+/// Only one target is held at a time. Re-evaluate safety, pressure and frame health throughout each trial.
 /// </summary>
 internal sealed class MemoryShield
 {
     private const long MinWorkingSetBytes = 384L * 1024 * 1024;
     private const long ColdRequiredMs = 180_000;
-    internal const long MinimumHoldMs = 60_000;
-    private const long MaximumHoldMs = 180_000;
+    internal const long DesktopHoldMs = 60_000;
+    private bool pressureWasGame;
     internal readonly CommitKalman Kalman = new();
     private long nextAcquire;
 
@@ -153,16 +153,18 @@ internal sealed class MemoryShield
         : $"提交量 {commit:0.0}%，按当前趋势约 {forecast:0} 秒后可能达到 95%";
 
     // Only real physical pressure permits changing page priority. Predictions are advisory.
-    internal bool Pressure(double free, double commit, long now)
+    internal bool Pressure(double free, double commit, long now, double margin = 0)
     {
-        if (!double.IsFinite(free) || free < 0 || now < lastPressure || now - lastPressure > 5000)
+        bool playing = margin > 0;
+        if (playing != pressureWasGame || !double.IsFinite(free) || free < 0 || now < lastPressure || now - lastPressure > 5000)
         {
             pressureSince = reliefSince = -1;
             pressureHeld = false;
         }
+        pressureWasGame = playing;
         lastPressure = now;
         if (!double.IsFinite(free) || free < 0) return false;
-        if (free < 4 || (free < 6 && commit >= 90))
+        if (playing ? free < margin : free < 4 || (free < 6 && commit >= 90))
         {
             reliefSince = -1;
             if (pressureSince < 0) pressureSince = now;
@@ -171,7 +173,7 @@ internal sealed class MemoryShield
         else
         {
             pressureSince = -1;
-            if (free >= 6 || (free >= 5 && commit < 85))
+            if (playing ? free >= margin + .75 : free >= 6 || (free >= 5 && commit < 85))
             {
                 if (reliefSince < 0) reliefSince = now;
                 if (now - reliefSince >= 15000) pressureHeld = false;
@@ -208,10 +210,10 @@ internal sealed class MemoryShield
         lastDiskQpc = sampleQpc;
 
         bool fresh = ageMs is >= 0 and <= 2500.0 && gapMs is >= 0 and <= 3500.0;
-        bool queueOk = double.IsFinite(avgDiskQueue) && avgDiskQueue < 0.3;
+        bool queueOk = double.IsFinite(avgDiskQueue) && avgDiskQueue is >= 0 and < 0.3;
         bool hasAnyDisk = double.IsFinite(disk1Ops) || double.IsFinite(disk2Ops);
-        bool d1Ok = !double.IsFinite(disk1Ops) || disk1Ops == 0 || (double.IsFinite(disk1Ms) && disk1Ms < 8.0);
-        bool d2Ok = !double.IsFinite(disk2Ops) || disk2Ops == 0 || (double.IsFinite(disk2Ms) && disk2Ms < 8.0);
+        bool d1Ok = !double.IsFinite(disk1Ops) || disk1Ops == 0 || (double.IsFinite(disk1Ms) && disk1Ms is >= 0 and < 8.0 && disk1Ops > 0);
+        bool d2Ok = !double.IsFinite(disk2Ops) || disk2Ops == 0 || (double.IsFinite(disk2Ms) && disk2Ms is >= 0 and < 8.0 && disk2Ops > 0);
 
         if (fresh && queueOk && hasAnyDisk && d1Ok && d2Ok)
             quietDiskStreak = Math.Min(3, quietDiskStreak + 1);
@@ -225,83 +227,84 @@ internal sealed class MemoryShield
         !s.IsLoadingScreen && !s.AudioGlitch && !s.HardwareNoise && !s.Remote && s.PhiStutter == 0 &&
         s.AudioPids.Length == 0 && s.DecodePids.Length == 0 && s.EncodePids.Length == 0 &&
         !(s.NvEnc >= 1 || s.NvDec >= 1 || s.AudioPeak >= .20);
-    internal static bool Hold(bool safe, bool pressure, long age) =>
-        safe && age is >= 0 and < MaximumHoldMs && (age < MinimumHoldMs || pressure);
+    private string? releaseReason;
+    internal static bool Hold(bool safe, bool pressure, long age, bool game) =>
+        safe && pressure && age >= 0 && age < (game ? GameHoldMs : DesktopHoldMs);
 
-    internal bool Tick(
-        Sample s,
-        ProcessBook book,
-        long now,
-        BrainConfig config,
-        bool paused,
-        bool dryRun,
-        AuthorityState authority,
-        bool useBusDisk,
-        ulong diskGen,
-        long diskQpc,
-        double avgDiskQueue,
-        List<JobLease> leases,
-        LeaseStore journal,
-        HashSet<(int Pid, long Birth)> healed,
-        HashSet<(int Pid, long Birth)> sessionExempt,
-        BrainAudit audit)
+    private readonly GameMemory game = new();
+    private readonly MatchMemory match = new();
+    private bool inGame, mayStart, wasGame;
+    private long lastAttempt = -1, finishedAt = -1;
+    private string reason = "等待采样", stage = "观察中";
+    private JobLease? watched;
+    private ulong ownerEpoch, ownerChain;
+    private int ownerPid;
+    private MemoryCare? lastResult;
+    private long bytesBefore, bytesNow, observedAt;
+    private const uint GamePagePriority = 4; // MEMORY_PRIORITY_BELOW_NORMAL
+    private const long GameHoldMs = 45000;
+
+    private void Explain(string title, string text) { stage = title; reason = text; }
+
+    internal MemoryCare Describe(long now)
     {
-        bool needDrain = false;
+        var item = Current(now);
+        return new()
+        {
+            State = item.State, Detail = item.Detail, Target = item.Target, Seconds = item.Seconds,
+            BeforeMiB = item.BeforeMiB, NowMiB = item.NowMiB, Match = match.Read(now)
+        };
+    }
+
+    private MemoryCare Current(long now)
+    {
+        if (watched != null)
+            return Observation(watched, watched.Releasing ? "等待恢复" : wasGame ? "游戏中已调低一档" : "已调低页面优先级",
+                watched.Releasing ? "等待 Windows 确认进程设置。" : "影响随后加入的页面。现有内存由 Windows 按需回收。");
+        if (lastResult != null && now - finishedAt is >= 0 and <= 30000) return lastResult;
+        return new() { State = stage, Detail = reason };
+    }
+
+    private MemoryCare Observation(JobLease lease, string state, string detail) => new()
+    {
+        State = state, Detail = detail, Target = lease.Name,
+        BeforeMiB = bytesBefore / 1048576d, NowMiB = bytesNow < 0 ? double.NaN : bytesNow / 1048576d,
+        Seconds = (int)Math.Clamp((observedAt - lease.Start) / 1000, 0, 3600)
+    };
+
+    internal bool FastExit(BrainConfig config, ulong epoch, int pid, ulong chain, int presenter,
+        bool trustworthy, double phi) =>
+        watched is { Releasing: false } && (config.DryRun || !config.MemoryShield || epoch != ownerEpoch ||
+            pid != ownerPid || wasGame && (!config.Games || !config.GameMemory || !trustworthy ||
+            chain != ownerChain || presenter != ownerPid || !(phi is >= 0 and < .02)));
+
+    internal static bool Reduced(long before, long after) =>
+        before > 0 && after >= 0 && before - after >= Math.Max(4L << 20, before / 20);
+
+    internal void Prepare(
+        Sample s, ProcessBook book, long now, BrainConfig config, bool dryRun, AuthorityState authority,
+        bool useBusDisk, ulong diskGen, long diskQpc, double avgDiskQueue, HybridJobScheduler jobs,
+        HashSet<(int Pid, long Birth)> sessionExempt, BrainAudit audit, bool cpuFirst)
+    {
+        mayStart = false;
         Kalman.Update(s.Commit, s.Limit, now);
         if (!Kalman.AlertActive || s.Commit < 75) trendLogged = false;
         s.CommitVelocity = Kalman.VelocityPctPerSec;
-        if (Kalman.AlertActive && !trendLogged && s.Commit >= 80 && Kalman.ForecastTo95Sec is > 0 and < 180)
+        if (Kalman.AlertActive && !trendLogged && s.Commit >= 80 && s.Forecast is > 0 and < 180)
         {
             trendLogged = true;
-            double fc = Kalman.ForecastTo95Sec;
-            string fcText = double.IsFinite(fc) ? $"预计达 95%: {fc:0}s" : "暂无上升趋势";
-            audit.Add("MEM_CUSUM", "提交量持续增长", $"Commit {s.Commit:0.0}% · 斜率 {Kalman.VelocityPctPerSec:+0.00;-0.00;0}%/s",
-                dryRun, [$"CUSUM={Kalman.Cusum:0.00}", fcText]);
-        }
-
-        if (!book.Ready || s.Locked) return false;
-        bool pressure = Pressure(s.Available, s.Commit, now);
-        bool allowed = config.MemoryShield && !paused && !dryRun && authority == AuthorityState.Active &&
-            !journal.Blocked && book.ForegroundKnown && SafeContext(s, now);
-        if (!dryRun && authority == AuthorityState.Active)
-        {
-            foreach (var l in leases)
-            {
-                if (l.Releasing || (l.Kind & LeaseKind.MemoryShield) == 0) continue;
-                bool current = book.All.TryGetValue(l.Pid, out var row) && row.Birth == l.Birth;
-                bool front = l.Pid == s.ForegroundPid;
-                bool rebound = current && row!.HardFaultsPerSec >= 3;
-                long age = now - l.Start;
-                bool safe = allowed && current && !front && !rebound && row!.HasValidCpuDelta &&
-                    row.Cores is >= 0 and < .02 && row.HardFaultsPerSec == 0 && double.IsFinite(s.Available) &&
-                    JobSafety.CheckMutation(row, book, s.ForegroundPid, config.Whitelist, MutationPurpose.MemoryShield,
-                        book.Bus, sessionExempt) == MutationDisposition.Allowed;
-                if (Hold(safe, pressure, age)) continue;
-                l.Releasing = true;
-                needDrain = true;
-                nextAcquire = now + 15000;
-                bool verified = allowed && current && !front && !s.HardwareNoise && !row!.MediaProtected &&
-                    !row.RecentForeground && !row.Visible && row.HasValidCpuDelta && row.Cores < .02 &&
-                    (rebound || safe && age >= MinimumHoldMs);
-                book.Learning?.MemoryObservation(AdaptivePolicy.KeyForPath(l.Path), rebound, verified, now);
-                audit.Add(front ? "MEM_SHIELD_FG" : "MEM_SHIELD_RELEASE", "请求恢复内存优先级", l.Name, false,
-                    [front ? "目标已回到前台" : rebound ? "目标硬缺页增加，提前退出" :
-                    !safe ? "目标活跃、进入影音场景或证据中断" : "达到最长持有期或压力已缓解"], l.Name, 1);
-            }
+            audit.Add("MEM_CUSUM", "提交量持续增长", $"已提交 {s.Commit:0.0}%，变化率 {Kalman.VelocityPctPerSec:+0.00;-0.00;0} 个百分点/秒",
+                dryRun, [$"CUSUM={Kalman.Cusum:0.00}", $"按近期增速约 {s.Forecast:0} 秒到 95%"]);
         }
 
         long nowQpc = Stopwatch.GetTimestamp();
         if (!useBusDisk)
         {
             double q = double.IsFinite(s.Disk1Queue) && double.IsFinite(s.Disk2Queue)
-                ? (s.Disk1Queue + s.Disk2Queue) * 0.5
+                ? Math.Max(s.Disk1Queue, s.Disk2Queue)
                 : double.IsFinite(s.Disk1Queue) ? s.Disk1Queue : s.Disk2Queue;
             ObserveDiskSample((ulong)Math.Max(1, now / 1000), nowQpc, nowQpc, Stopwatch.Frequency,
                 q, s.Disk1Ops, s.Disk1Ms, s.Disk2Ops, s.Disk2Ms);
-        }
-        else if (diskGen == 0 || diskQpc <= 0)
-        {
-            quietDiskStreak = 0;
         }
         else
         {
@@ -309,91 +312,200 @@ internal sealed class MemoryShield
                 avgDiskQueue, s.Disk1Ops, s.Disk1Ms, s.Disk2Ops, s.Disk2Ms);
         }
 
-        if (!allowed || !pressure || needDrain || now < nextAcquire || now - s.ProcessScanStamp is < 0 or > 1500 ||
-            quietDiskStreak < 3 || leases.Count > 0 || !(s.Available is >= 0 and < 3.8))
-            return needDrain;
+        match.Observe(s, book, now);
+        inGame = s.GameForeground;
+        bool active = config.MemoryShield && !s.Paused && !dryRun && authority == AuthorityState.Active &&
+            !jobs.Blocked && !jobs.Learning.Invalid && book.Ready && book.ForegroundKnown &&
+            !s.Locked && !s.InvalidContext && s.ActivityFresh(now) && book.ActivityCurrent && s.AudioAttributionComplete &&
+            (!inGame || config.Games && config.GameMemory);
+        double margin = inGame ? GameMemory.Margin(s.Total, s.Commit) : 0;
+        bool valid = active && double.IsFinite(margin) && s.Available >= 0 && double.IsFinite(s.Available) &&
+            s.Commit is >= 0 and <= 100 && (!inGame || s.Available <= s.Total);
+        bool stable = game.Stable(s, inGame && valid && GameMemory.AttributedAudio(s, book.All), now);
+        bool context = inGame ? stable : SafeContext(s, now);
+        bool pressure = Pressure(valid && context ? s.Available : double.NaN, s.Commit, now, margin);
+        bool disk = quietDiskStreak >= 3 && !(s.Disk1Queue >= .30 || s.Disk2Queue >= .30);
+        bool priority = cpuFirst || !(s.WorkerCores is >= 0 and < .8) || LearningWindow.IsStuttering(s);
+        bool allowed = valid && context && disk && !priority;
+        bool low = valid && s.Available < (inGame ? margin : 3.8);
+        bool fresh = s.ProcessScanStamp > 0 && now - s.ProcessScanStamp is >= 0 and <= 1500;
+        if (!config.MemoryShield || inGame && (!config.Games || !config.GameMemory))
+            Explain("未启用", inGame ? "游戏中的内存调整已关闭。" : "内存优先级调整已关闭。");
+        else if (s.Paused) Explain("已暂停", "暂停期间保留应用原有的内存设置。");
+        else if (dryRun || authority != AuthorityState.Active) Explain("只读", "当前只核对读数，不更改应用设置。");
+        else if (!valid) Explain("等待采样", "前台身份、活动来源或物理内存读数不完整。");
+        else if (!low) Explain("保持原样", "可用物理内存未低于介入线。提交量偏高时也不会强制清理。");
+        else if (!context) Explain("暂缓", inGame ? "等待同一前台游戏稳定 12 秒，并核对音视频活动。" :
+            "保护游戏、音视频或当前交互，不改页面优先级。");
+        else if (!disk) Explain("等磁盘空闲", "需要连续三次独立的低延迟读数。");
+        else if (priority) Explain("优先保帧", "有算力竞争或前台波动，暂缓内存调整。");
+        else if (!pressure || pressureSince < 0 || now - pressureSince < 5000)
+            Explain("核对余量", "低可用内存需持续至少 5 秒。");
+        else if (now < nextAcquire) Explain("间隔观察", "上一轮结束后留出时间检查应用是否重新活跃。");
+        else if (!fresh) Explain("等待复查", "取得新的进程读数后再判断。");
+        else mayStart = true;
 
-        // Only a verified, genuinely cold process in the user's session may receive this hint.
+        if (watched == null || watched.Releasing || !jobs.ActiveLeases.Contains(watched)) return;
+        var l = watched;
+        var row = book.All.GetValueOrDefault(l.Pid);
+        bool current = book.Ready && row != null && row.Birth == l.Birth;
+        if (current && fresh) { bytesNow = row!.ResidentBytes; observedAt = s.ProcessScanStamp; }
+        else if (!current) bytesNow = -1;
+        bool front = s.ForegroundPid == l.Pid;
+        long age = now - l.Start;
+        bool rebound = current && row!.HardFaultsPerSec >= 3;
+        bool comparable = allowed && current && fresh && wasGame == inGame && ownerPid == s.ForegroundPid &&
+            ownerEpoch == s.FrameEpoch && (!inGame || ownerChain == s.FrameChain) && !front && row!.ResidentBytes >= 0 &&
+            row.HasValidCpuDelta && row.Cores is >= 0 and < .02 && row.FaultsPerSec is >= 0 and <= 512 &&
+            GameMemory.FamilyQuiet(row, book, s.ForegroundPid, config, sessionExempt);
+        bool safe = comparable && row!.ColdSinceMs >= 0 &&
+            JobSafety.CheckMutation(row, book, s.ForegroundPid, config.Whitelist, MutationPurpose.MemoryShield,
+                book.Bus, sessionExempt) == MutationDisposition.Allowed;
+        if (Hold(safe, pressure, age, inGame)) return;
+        mayStart = false;
+        if (dryRun || authority != AuthorityState.Active) return; // ownership handoff belongs to the scheduler
+        string cause = !current ? "进程已退出或身份变化" : front ? "应用回到前台" :
+            rebound ? "应用读回内存页，提前停止" : !safe ? "应用或运行环境已变化" :
+            !pressure ? "可用内存已回升" : "已到本轮观察上限";
+        bool verified = comparable && age >= 0 && (rebound
+            ? JobSafety.ReboundObservable(row!, book, s.ForegroundPid, config.Whitelist, sessionExempt)
+            : safe && Reduced(bytesBefore, bytesNow) && age >= 15000) && JobNative.Inspect(l) == JobResult.Ok;
+        if (verified) book.Learning?.MemoryObservation(AdaptivePolicy.KeyForPath(l.Path), rebound, true, now);
+        l.Releasing = true;
+        releaseReason = cause;
+        audit.Add(front ? "MEM_SHIELD_FG" : "MEM_SHIELD_RELEASE", "请求恢复内存优先级", cause, false,
+            [bytesNow < 0 ? "当前私有驻留未知" :
+                $"私有驻留 {bytesBefore / 1048576d:0.0} → {bytesNow / 1048576d:0.0} MiB，变化可能来自应用自身或系统换页"], l.Name, 1);
+        jobs.Drain();
+    }
+
+    // Run only after the CPU scheduler has had first refusal. Focus or manual
+    // changes may already have withdrawn a hint on the 100 ms fast path.
+    internal void Finish(Sample s, ProcessBook book, long now, BrainConfig config, HybridJobScheduler jobs,
+        HashSet<(int Pid, long Birth)> sessionExempt, BrainAudit audit)
+    {
+        if (watched != null)
         {
-            foreach (var row in book.All.Values)
+            if (jobs.ActiveLeases.Contains(watched)) return;
+            if (book.Ready && book.All.TryGetValue(watched.Pid, out var ended) && ended.Birth == watched.Birth &&
+                s.ProcessScanStamp >= watched.Start && now - s.ProcessScanStamp is >= 0 and <= 1500)
             {
-                if (!Cold(row.HasValidCpuDelta, row.Cores, row.ColdSinceMs, now, row.WorkingSetBytes)) continue;
-                if (JobSafety.CheckMutation(row, book, s.ForegroundPid, config.Whitelist, MutationPurpose.MemoryShield, book.Bus, sessionExempt)
-                    != MutationDisposition.Allowed) continue;
-
-                if (book.Learning?.MemoryEligible(row.ImageKey) != true) continue;
-                string path = row.ImagePath();
-                if (path.Length == 0) continue;
-                JobChange readOk = JobNative.ReadCurrentQos(row.Id, row.Birth, path,
-                    out uint pri, out uint mem, out uint io, out uint pc, out uint ps);
-                if ((readOk & JobChange.Memory) == 0 || mem != JobNative.DefaultMemory) continue;
-
-                var lease = new JobLease
-                {
-                    Pid = row.Id,
-                    Birth = row.Birth,
-                    Path = path,
-                    Name = row.Name,
-                    Kind = LeaseKind.MemoryShield,
-                    OwnedMask = JobChange.Memory,
-                    PendingMask = JobChange.Memory,
-                    OriginalPriority = pri == 0 ? JobNative.Normal : pri,
-                    PreviousPriority = pri == 0 ? JobNative.Normal : pri,
-                    IntendedPriority = pri == 0 ? JobNative.Normal : pri,
-                    OriginalMemory = mem,
-                    PreviousMemory = mem,
-                    IntendedMemory = JobNative.ShieldMemory,
-                    OriginalIo = Math.Min(io, 3u),
-                    PreviousIo = Math.Min(io, 3u),
-                    IntendedIo = Math.Min(io, 3u),
-                    OriginalPowerCtrl = pc,
-                    OriginalPowerState = ps,
-                    PreviousPowerCtrl = pc,
-                    PreviousPowerState = ps,
-                    IntendedPowerCtrl = pc,
-                    IntendedPowerState = ps,
-                    Start = now,
-                    LastBusy = now,
-                    PendingAcquisition = true
-                };
-                if (!lease.Valid()) continue;
-                leases.Add(lease);
-                if (!journal.Save(leases, healed))
-                {
-                    leases.RemoveAt(leases.Count - 1);
-                    break;
-                }
-                var res = book.Bus != null && (!book.Bus.Plane3Foreground.TryRead(out var fg) ||
-                    fg.Pid != s.ForegroundPid || fg.IdentityResolved == 0 || fg.ForegroundEpoch != book.Bus.CurrentForegroundEpoch)
-                    ? JobResult.Manual : JobNative.Apply(lease, s.ForegroundPid, requireNotForeground: true);
-                lease.PendingAcquisition = false;
-                if (res == JobResult.Ok)
-                {
-                    if (!journal.Save(leases, healed))
-                    {
-                        lease.Releasing = true;
-                        return true;
-                    }
-                    book.Learning!.MemoryObservation(row.ImageKey, false, false, now);
-                    audit.Add("MEM_SHIELD", "冷进程内存保护", "暂时调整为中等内存优先级", false,
-                        [$"空闲 {(now - row.ColdSinceMs) / 1000}s · 常驻 {row.WorkingSetBytes / 1048576} MiB"], row.Name, 1);
-                }
-                else if (lease.Applied != JobChange.None)
-                {
-                    lease.OwnedMask = lease.Applied;
-                    lease.Releasing = true;
-                    needDrain = true;
-                    journal.Save(leases, healed);
-                }
-                else
-                {
-                    leases.Remove(lease);
-                    journal.Save(leases, healed);
-                }
-                break; // At most one new shield per tick to bound syscall latency.
+                bytesNow = ended.ResidentBytes;
+                observedAt = s.ProcessScanStamp;
             }
+            else if (releaseReason == null) bytesNow = -1;
+            string why = releaseReason ?? "前台或进程设置发生变化";
+            lastResult = Observation(watched, "已结束调整", why + "。");
+            finishedAt = now;
+            nextAcquire = now + (Reduced(bytesBefore, bytesNow) ? 30000 : 90000);
+            watched = null;
+            releaseReason = null;
+            return;
+        }
+        if (!mayStart) return;
+        mayStart = false;
+        if (!jobs.CanTryMemory(now))
+        {
+            Explain("暂缓", "等待其他调度和恢复操作结束。");
+            return;
+        }
+        if (lastAttempt >= 0 && now - lastAttempt < 3000)
+        {
+            Explain("等候复查", "刚核对过候选进程，稍后用新样本复查。");
+            return;
+        }
+        lastAttempt = now;
+        JobLease? selected = null;
+        JobRecord? chosen = null;
+        double best = -1;
+        foreach (var row in book.All.Values)
+        {
+            if (!GameMemory.Candidate(row, now, inGame) || jobs.Excluded(row) ||
+                !inGame && !Cold(row.HasValidCpuDelta, row.Cores, row.ColdSinceMs, now, row.ResidentBytes)) continue;
+            double score = GameMemory.Score(row, now);
+            if (score < best || score == best && chosen != null && row.Id >= chosen.Id) continue;
+            if (!GameMemory.FamilyQuiet(row, book, s.ForegroundPid, config, sessionExempt) ||
+                JobSafety.CheckMutation(row, book, s.ForegroundPid, config.Whitelist, MutationPurpose.MemoryShield,
+                    book.Bus, sessionExempt) != MutationDisposition.Allowed ||
+                book.Learning?.MemoryEligible(row.ImageKey) != true) continue;
+            var lease = Proposal(row, inGame, now);
+            if (lease == null) continue;
+            best = score;
+            chosen = row;
+            selected = lease;
+        }
+        if (chosen == null || selected == null)
+        {
+            Explain("未调整", "没有同时符合私有驻留、空闲时长和应用保护条件的进程。");
+            return;
         }
 
-        return needDrain;
+        var leases = jobs.ActiveLeases;
+        leases.Add(selected);
+        if (!jobs.Save())
+        {
+            leases.RemoveAt(leases.Count - 1);
+            Explain("未调整", "恢复记录未能保存。");
+            return;
+        }
+        bool current = book.Bus == null || book.Bus.Plane3Foreground.TryRead(out var fg) &&
+            fg.Pid == s.ForegroundPid && fg.IdentityResolved != 0 && fg.ForegroundEpoch == book.Bus.CurrentForegroundEpoch &&
+            fg.ForegroundEpoch == s.FrameEpoch && book.All.TryGetValue(s.ForegroundPid, out var foreground) &&
+            foreground.Birth == fg.ProcessBirth;
+        var result = current ? JobNative.Apply(selected, s.ForegroundPid, requireNotForeground: true) : JobResult.Manual;
+        selected.PendingAcquisition = false;
+        if (result == JobResult.Ok && selected.OwnedMask == JobChange.Memory &&
+            (selected.Applied & JobChange.Memory) != 0 && jobs.Save())
+        {
+            watched = selected;
+            ownerEpoch = s.FrameEpoch;
+            ownerChain = s.FrameChain;
+            ownerPid = s.ForegroundPid;
+            wasGame = inGame;
+            if (inGame) match.CountAction();
+            bytesBefore = bytesNow = chosen.ResidentBytes;
+            observedAt = s.ProcessScanStamp;
+            s.Target = chosen.Name;
+            book.Learning!.MemoryObservation(chosen.ImageKey, false, false, now);
+            audit.Add("MEM_SHIELD", inGame ? "游戏中保护物理内存" : "保护物理内存",
+                $"默认页面优先级 5 → {selected.IntendedMemory}", false,
+                [$"空闲 {(now - chosen.ColdSinceMs) / 1000} 秒，私有驻留 {bytesBefore / 1048576d:0.0} MiB",
+                    $"可用 {s.Available:0.00} GiB。只影响新加入的页面，未强制移出已有页面。"], chosen.Name, 1);
+            return;
+        }
+        if (selected.Applied != JobChange.None)
+        {
+            selected.OwnedMask = selected.Applied;
+            selected.Releasing = true;
+            jobs.Drain();
+        }
+        else leases.Remove(selected);
+        jobs.Save();
+        nextAcquire = now + 30000;
+        Explain("停止尝试", "前台、进程状态或恢复记录未通过复核。");
+    }
+
+    internal static JobLease? Proposal(JobRecord row, bool playing, long now)
+    {
+        string path = row.ImagePath();
+        if (path.Length == 0) return null;
+        JobChange read = JobNative.ReadCurrentQos(row.Id, row.Birth, path,
+            out uint pri, out uint mem, out uint io, out uint pc, out uint ps);
+        if ((read & JobChange.Memory) == 0 || mem != JobNative.DefaultMemory) return null;
+        var lease = new JobLease
+        {
+            Pid = row.Id, Birth = row.Birth, Path = path, Name = row.Name,
+            Kind = LeaseKind.MemoryShield, OwnedMask = JobChange.Memory, PendingMask = JobChange.Memory,
+            OriginalPriority = pri == 0 ? JobNative.Normal : pri,
+            PreviousPriority = pri == 0 ? JobNative.Normal : pri,
+            IntendedPriority = pri == 0 ? JobNative.Normal : pri,
+            OriginalMemory = mem, PreviousMemory = mem,
+            IntendedMemory = playing ? GamePagePriority : JobNative.ShieldMemory,
+            OriginalIo = Math.Min(io, 3u), PreviousIo = Math.Min(io, 3u), IntendedIo = Math.Min(io, 3u),
+            OriginalPowerCtrl = pc, OriginalPowerState = ps, PreviousPowerCtrl = pc,
+            PreviousPowerState = ps, IntendedPowerCtrl = pc, IntendedPowerState = ps,
+            Start = now, LastBusy = now, PendingAcquisition = true
+        };
+        return lease.Valid() ? lease : null;
     }
 }

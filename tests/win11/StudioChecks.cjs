@@ -2,12 +2,17 @@
 const vm=require('node:vm'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
 const code=fs.readFileSync(path.resolve(__dirname,'../../web/studio.js'),'utf8');
 new vm.Script(code);
-const excerpt=(start,end)=>code.slice(code.indexOf(start),code.indexOf(end,code.indexOf(start)));
+const excerpt=(start,end)=>{
+  const from=code.indexOf(start),to=code.indexOf(end,from);
+  assert(from>=0&&to>from,'Missing source boundary '+start+' / '+end);
+  return code.slice(from,to);
+};
 const context={elements:{},fixture:{}};
 context.document={querySelector:id=>context.elements[id]??=( {} )};
 vm.createContext(context);
-vm.runInContext([code.split('\n').slice(0,12).join('\n'),excerpt('function aetherOf','function ensureHorizon'),
-  excerpt('function renderAetherStrip','function details'),excerpt('function cause()','async function audit()')].join('\n'),context);
+vm.runInContext([excerpt('"use strict"','let model,'),excerpt('function aetherOf','function ensureHorizon'),
+  excerpt('function renderAetherStrip','async function audit()')].join('\n'),context);
+vm.runInContext('var saved={brain:{thermal:true}};',context);
 const perform=(sample,aether)=>{
    context.fixture={sample:{sceneName:'测试',brainDetail:'<img>',sceneReason:'',...sample},aether};
    vm.runInContext('var model=fixture,history=[],liveSample=null,liveAether=null; cause();renderAetherStrip();',context);
@@ -16,7 +21,7 @@ const perform=(sample,aether)=>{
    return {text,reason,strip};
 };
 let result=perform({leases:9,shieldedCount:9,packingCount:0,governorRatePct:100,governorActive:false});
-assert(result.text.includes('CPU 让路 0 · 反抢占 0 · 内存 9 · 待恢复 0')&&result.strip.includes('0 / 9'));
+assert(result.text.includes('CPU 让路 0 · 反抢占 0 · 内存 9 · 待恢复 0')&&result.strip.includes('CPU 让路</span><strong>0 项')&&result.strip.includes('内存保护</span><strong>9 项'));
 console.log('PASS memory-only actions never shown as CPU packing');
 result=perform({leases:10},{authority:'Active',packingCount:4,antiHijackCount:2,shieldedCount:3,pendingCount:1,governorActive:true,governorRatePct:74,verifiedBlocks:5,verifying:true});
 assert(result.text.includes('CPU 让路 4 · 反抢占 2 · 内存 3 · 待恢复 1') && result.reason.includes('74%') && result.reason.includes('核验 5/47'));
@@ -27,3 +32,11 @@ console.log('PASS actual governor status takes precedence over cached percentage
 result=perform({leases:0,verifying:true,verifiedBlocks:9});
 assert(result.reason.includes('核验 9/47'));
 console.log('PASS status fallback and string escaping');
+result=perform({cpuTemp:52,cpuStamp:12,packageVerified:true},{thermalStage:2});
+assert(result.reason.includes('温控判断 G2'));
+result=perform({cpuTemp:null,cpuStamp:0,packageVerified:false},{thermalStage:2});
+assert(result.reason.includes('G2 待复核')&&!result.reason.includes('温控判断'));
+vm.runInContext('saved.brain.thermal=false;',context);
+result=perform({cpuTemp:52,cpuStamp:12,packageVerified:true},{thermalStage:0});
+assert(result.reason.includes('自动温控已关'));
+console.log('PASS audit distinguishes current, missing and display-only package telemetry');

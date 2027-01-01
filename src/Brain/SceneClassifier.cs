@@ -5,6 +5,33 @@ using System.Runtime.InteropServices;
 
 namespace Pulse;
 
+// A background service can cross the quiet threshold for one sample while the user
+// is away. A real input, foreground game, playback or batch has its own immediate path.
+internal struct IdleHold
+{
+    private long busySince, last;
+    private bool checking;
+
+    internal bool Keep(bool wasIdle, bool userAway, double cpu, double volume, long now)
+    {
+        if (!userAway || cpu is not (>= 0 and <= 100) || volume is not (>= 0 and <= 100))
+        {
+            this = default;
+            return false;
+        }
+        bool quiet = cpu < 15 && volume < .20;
+        if (quiet || !wasIdle)
+        {
+            this = default;
+            return quiet;
+        }
+        if (!checking || now - last is < 0 or > 1800) busySince = now;
+        last = now;
+        checking = true;
+        return now - busySince < 6000;
+    }
+}
+
 internal sealed unsafe class SceneClassifier
 {
     internal static readonly HashSet<string> Arena = new(StringComparer.OrdinalIgnoreCase)
@@ -80,6 +107,7 @@ internal sealed unsafe class SceneClassifier
     private long since;
     private int lastGame, priorForeground;
     private long lastGameBirth;
+    private IdleHold idle;
 
     internal WorkloadClass CurrentClass { get; private set; } = WorkloadClass.Daily;
 
@@ -227,11 +255,12 @@ internal sealed unsafe class SceneClassifier
             raw = "Compute";
             why = "后台计算占用至少 2.5 个逻辑核";
         }
-        else if (s.Cpu < 15 && s.AudioPeak is < 0.20 && IsUserIdle())
+        else if (idle.Keep(previous == "Idle", IsUserIdle(), s.Cpu, s.AudioPeak, now))
         {
             raw = "Idle";
-            why = "5 分钟无输入且后台低负载";
+            why = "已超过 5 分钟没有键鼠输入";
         }
+        if (raw != "Idle" || s.Locked) idle = default;
         SetScene(s, raw, why, now, raw == "Media" && s.MediaPlayback && !s.MediaForeground ? "" : name, active24);
     }
 
