@@ -46,9 +46,19 @@ static unsafe partial class App
     internal static readonly RecordingSpace Storage=new();
     internal static volatile string PeerWarning="";
     static volatile string localError="";
+    static readonly RecorderSnapshot runtimeFile=new(),statusFile=new();
+    static string PrimaryError=>localError.Length!=0?localError:PeerWarning;
     public static string ErrorText
     {
-        get=>localError.Length!=0?localError:PeerWarning;
+        get
+        {
+            string current=PrimaryError;
+            if(current.Length!=0)return current;
+            if(runtimeFile.Blocked)return "运行状态暂未更新，请检查 runtime.txt 是否被占用或缺少写入权限。正在重试。";
+            if(statusFile.Blocked && Config.Logging && !Storage.Paused)
+                return "传感器快照暂未更新，请检查 status.json 是否被占用或缺少写入权限。正在重试。";
+            return "";
+        }
         set=>localError=value??"";
     }
     static long logAfter;
@@ -221,12 +231,12 @@ static unsafe partial class App
     internal static void Log(Sample s,long tick){
         bool changed=tick>=nextTransition && StateChanged(lastPublished,s);
         if(changed){lastPublished=s;nextTransition=tick+2000;}
-        if(changed||TickCount is 4 or 8 or 14||tick>=nextStatus){
+        if(runtimeFile.Due(tick,nextStatus,changed||TickCount is 4 or 8 or 14)){
             nextStatus=tick+30000;
             var hud=Link?.ForLog(s.Time);
             timingReport.TryRead(out var timing);
             string path=Path.Combine(Data,"runtime.txt");
-            File.WriteAllText(path+".tmp",$"""
+            nextStatus=runtimeFile.Publish(path,$"""
                 PID={Environment.ProcessId}
                 Version={UpdateService.Current}
                 HudPID={Link?.HudPid??0}
@@ -338,10 +348,9 @@ static unsafe partial class App
                 HistoryPaused={Storage.Paused}
                 HistoryDiskFull={Storage.Failures}
                 HistoryFreeMiB={Storage.FreeMiB}
-                LastError={ErrorText}
+                LastError={PrimaryError}
 
-                """);
-            File.Move(path+".tmp",path,true);
+                """,tick);
         }
         if(!Config.Logging||Storage.Paused)return;
         if(tick>=lastWrite||s.Severity!=lastSeverity||s.Warning!=lastWarning){
@@ -383,11 +392,10 @@ static unsafe partial class App
             if(lastSeverity!=s.Severity||lastWarning!=s.Warning)Append("alerts.log",$"{DateTime.Now:s} L{s.Severity} {s.Warning} {s.Detail}\n",1048576);
             lastSeverity=s.Severity;lastWarning=s.Warning;
         }
-        if(changed||TickCount==4||tick>=lastSummary){
+        if(statusFile.Due(tick,lastSummary,changed||TickCount==4)){
             lastSummary=tick+30000;
             string path=Path.Combine(Data,"status.json");
-            File.WriteAllText(path+".tmp",JsonSerializer.Serialize(s,Json.Default.Sample));
-            File.Move(path+".tmp",path,true);
+            lastSummary=statusFile.Publish(path,JsonSerializer.Serialize(s,Json.Default.Sample),tick);
             if(Testing)Append("bench.csv",$"{DateTime.Now:O},{TickCount},{TotalCpu},{PeakCpu},{TotalAlloc},{GC.CollectionCount(0)},{GC.CollectionCount(1)},{GC.CollectionCount(2)},{Environment.WorkingSet},{Link?.Hud.Draws??0},{Link?.Hud.DrawTicks??0},{Link?.Hud.LastDraw??0}\n",1048576);
         }
     }

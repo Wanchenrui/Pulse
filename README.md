@@ -1,4 +1,4 @@
-# Pulse 4.4.3
+# Pulse 4.4.4
 
 Windows 11 x64　[下载正式版](https://github.com/Wanchenrui/Pulse/releases/latest)　[悬浮条](docs/hud.md)　[读图和试算](docs/measurement.md)　[调度与学习](docs/scheduling.md)　[开发与验收](docs/development.md)
 

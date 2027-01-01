@@ -4,6 +4,72 @@ using System.Text.Json;
 namespace Pulse;
 internal static partial class Regression
 {
+    static void CheckSnapshotContention(string root, Action<bool,string> check)
+    {
+        // Real Windows handles, only in the disposable fixture. Keep this
+        // independent of the installed sensor log and the local calendar day.
+        string data=Path.Combine(root,"snapshot-test");
+        Directory.CreateDirectory(data);
+        string previousData=App.Data, previousError=App.ErrorText;
+        string runtime=Path.Combine(data,"runtime.txt"), status=Path.Combine(data,"status.json");
+        var sample=new Sample{Scene="Desktop",CpuPowerSource=CpuPowerPoint.Rapl,CpuPowerWindowMs=980};
+        long origin=new DateTimeOffset(DateTime.Today.AddHours(12)).ToUnixTimeMilliseconds();
+        void Publish(long elapsed,int watts)
+        {
+            sample.Time=origin+elapsed;
+            sample.CpuPowerStamp=sample.Time-100;
+            sample.CpuPower=watts;
+            App.Log(sample,50000+elapsed);
+        }
+        int StatusWatts()
+        {
+            using var doc=JsonDocument.Parse(File.ReadAllText(status));
+            return doc.RootElement.GetProperty("cpuPower").GetInt32();
+        }
+        try
+        {
+            App.Data=data;
+            App.ErrorText="";
+            Publish(0,10);
+            string prior=File.ReadAllText(runtime);
+            check(StatusWatts()==10&&prior.Contains("CPUPower=10"),"snapshot fixture begins with two fresh readings");
+            using(var holdStatus=File.Open(status,FileMode.Open,FileAccess.Read,FileShare.Read))
+            {
+                using(var holdRuntime=File.Open(runtime,FileMode.Open,FileAccess.Read,FileShare.Read))
+                {
+                    Publish(31000,20);
+                    check(App.ErrorText==""&&File.ReadAllText(runtime)==prior&&StatusWatts()==10,
+                        "one contended replacement keeps both complete files without a sticky error");
+                    Publish(32000,21);
+                    check(App.ErrorText.Contains("runtime.txt"),"continued contention shows an actionable snapshot notice");
+                    App.ErrorText="separate failure";
+                    Publish(34000,22);
+                    check(App.ErrorText=="separate failure","snapshot contention never overwrites unrelated errors");
+                    App.ErrorText="";
+                }
+                Publish(35000,23);
+                check(File.ReadAllText(runtime)==prior,"retry cadence limits work during a prolonged lock");
+                Publish(38000,24);
+                check(App.ErrorText.Contains("status.json")&&File.ReadAllText(runtime).Contains("CPUPower=24")&&StatusWatts()==10,
+                    "runtime snapshot resumes independently using the current power while status remains held");
+            }
+            Publish(46000,25);
+            check(App.ErrorText==""&&StatusWatts()==25&&!File.Exists(status+".tmp")&&!File.Exists(runtime+".tmp"),
+                "release of the second handle publishes the newest value and clears its notice");
+            var lines=File.ReadAllLines(Directory.GetFiles(data,"hardware-*.csv").Single());
+            int index=Array.IndexOf(lines[0].Split(','),"cpuPower");
+            check(index>0&&lines.Skip(1).Select(x=>x.Split(',')[index]).SequenceEqual(new[]{"10","20","24","25"}),
+                "hardware CSV retains every due power record while both snapshots are held");
+            using(var lockAgain=File.Open(runtime,FileMode.Open,FileAccess.Read,FileShare.Read))
+                Publish(80000,26);
+            App.ErrorText="unrelated";
+            Publish(81000,27);
+            check(App.ErrorText=="unrelated"&&File.ReadAllText(runtime).Contains("CPUPower=27"),
+                "fresh data replaces a brief contention on the next tick without clearing unrelated errors");
+        }
+        finally { App.Data=previousData;App.ErrorText=previousError; }
+    }
+
     static int Integration(string readOnly)
     {
         int total=0;
@@ -104,6 +170,7 @@ internal static partial class Regression
         Check(last.Rule=="SPRT_TRIP" && last.Count==4 && last.After?.Low>0 && last.Before?.Low==125,"three regressed blocks request rollback with evidence");
         Check(sched.Live.Pending==4 && sched.Live.Memory==1 && !sched.ActiveLeases[^1].Releasing,"rollback limited to measured CPU group, unrelated memory lease intact");
         Check(!File.Exists(Path.Combine(folder,"smart-leases.wal")),"no mutation authority, no real lease journal written");
+        CheckSnapshotContention(folder,Check);
         Console.WriteLine($"ALL PASS {total}");
         return 0;
     }

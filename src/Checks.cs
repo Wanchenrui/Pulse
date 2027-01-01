@@ -244,6 +244,15 @@ static class Checks
             RecordingSpace.Full(new IOException("",unchecked((int)0x80070027)))&&
             !RecordingSpace.Full(new IOException("",unchecked((int)0x80070020))),
             "full volume is distinguished from permission and sharing failures");
+        Check(RecorderSnapshot.Contended(new UnauthorizedAccessException())&&
+            RecorderSnapshot.Contended(new IOException("",unchecked((int)0x80070020)))&&
+            RecorderSnapshot.Contended(new IOException("",unchecked((int)0x80070021)))&&
+            !RecorderSnapshot.Contended(new IOException("",unchecked((int)0x80070070)))&&
+            !RecorderSnapshot.Contended(new DirectoryNotFoundException()),
+            "snapshot retries include Windows sharing failures, never disk-full or missing directories");
+        var snapshot=new RecorderSnapshot();
+        Check(!snapshot.Blocked&&!snapshot.Due(19,20,false)&&snapshot.Due(19,20,true)&&snapshot.Due(20,20,false),
+            "healthy snapshots still publish promptly on a state change");
     }
 
     static void CheckRecordedFrames()

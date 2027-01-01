@@ -14,7 +14,7 @@
     <UseSystemResourceKeys>true</UseSystemResourceKeys>
     <EnableUnsafeBinaryFormatterSerialization>false</EnableUnsafeBinaryFormatterSerialization>
     <EventSourceSupport>false</EventSourceSupport>
-    <Version>4.4.3</Version>
+    <Version>4.4.4</Version>
     <Deterministic>true</Deterministic>
     <!-- The native linker increments the age of an existing PDB, which also
          changes the executable. Release builds keep runtime stack metadata
