@@ -8,6 +8,7 @@ namespace Pulse;
 internal static class ScopeLayout
 {
     internal const int Points = 60;
+    internal static readonly HudBlade.Area ResumeButton = new(92, 10, 87, 32);
     internal static readonly HudBlade.Area Detail = new(153, 74, 284, 70);
     internal static readonly HudBlade.Area Fps = new(153, 66, 284, 59);
     internal static readonly HudBlade.Area P99 = new(153, 153, 284, 59);
@@ -50,6 +51,7 @@ internal static class ScopeLayout
     internal static int Hit(HudBladeFrame f, float x, float y)
     {
         if (f.Offline || !f.CanInspect) return -1;
+        if (f.CanResume && ResumeButton.Inside(x, y)) return HudBlade.Resume;
         if (Locate(f.Tab, x, y) >= 0) return HudBlade.Probe;
         int action = PeakButton.Inside(x, y) ? HudBlade.Peak :
             MinCard.Inside(x, y) ? HudBlade.Minimum : MaxCard.Inside(x, y) ? HudBlade.Maximum : -1;

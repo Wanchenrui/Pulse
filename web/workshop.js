@@ -242,6 +242,8 @@ function paintPill(c,t,state=hudState(),profile=config.profiles[page],dock=confi
   else if(memory)paintMemoryNotice(c,t,memory,w,y,signal);
   else{
     const room=(w-66)/2;
+    const top=roundEven((y-6)*k);
+    hudBox(c,roundEven((38+room)*k)/k,top/k,1/k,(roundEven((y+6)*k)-top)/k,t.secondary,.24);
     description=[profile.pillLeft,profile.pillRight].map((id,i)=>{
       const d=pillReading(id,s);
       const shown=paintPillReading(c,d,i?43+room:33,y,room,i?t.rail:t.accent,t,k);
@@ -447,8 +449,14 @@ function paintBar(c,p,g,t,selection=-1,state=hudState()){
   });
   return descriptions;
 }
-// Compare the active draft to the same saved profile, using today's live
-// readings for both. No image or previous session is kept in local storage.
+// The canvas keeps its native proportions. Hint at content beyond either
+// edge without intercepting drag, touch, keyboard focus or the scrollbar.
+function previewEdges(box){
+  const left=box.scrollLeft>1,right=box.scrollWidth-box.clientWidth-box.scrollLeft>1;
+  box.toggleAttribute('data-left',left);
+  box.toggleAttribute('data-right',right);
+}
+// Compare the active draft to the same saved profile using one live sample.
 function previewTools(){
   const hint=$('#hint');
   if($('#slotAt'))return;
@@ -456,11 +464,24 @@ function previewTools(){
     '<button type="button" data-step-slot="-1" aria-label="选中前一项">'+icon('left')+'</button>'+
     '<span id="slotAt" role="status"></span>'+
     '<button type="button" data-step-slot="1" aria-label="选中后一项">'+icon('right')+'</button></div>'+
-    '<span class="preview-guide">拖动排序 · 单击编辑</span>'+
+    '<span class="preview-guide">拖动排序 · 单击编辑</span><span class="pan-guide">横向滑动查看更多</span>'+
     '<button type="button" id="compareLayout" aria-expanded="false" aria-controls="savedPreview" disabled>'+
     icon('eye')+'对照已应用</button>';
   hint.insertAdjacentHTML('afterend','<div id="savedPreview" hidden><span></span><canvas id="savedPill" role="img"></canvas>'+
-    '<div><canvas id="savedBar" role="img"></canvas></div></div>');
+    '<div class="preview-scroll" tabindex="0" role="group" aria-label="已应用的展开预览，可横向滚动">'+
+    '<canvas id="savedBar" role="img"></canvas></div><span class="pan-guide">横向滑动查看更多</span></div>');
+  const draft=$('#preview'),original=$('#savedPreview .preview-scroll');
+  for(const box of [draft,original])box.addEventListener('scroll',()=>previewEdges(box),{passive:true});
+  const size=new ResizeObserver(entries=>{
+    if(entries.some(e=>e.target===draft)){previewEdges(draft);preview()}
+    if(entries.some(e=>e.target!==draft)){
+      previewEdges(original);
+      original.tabIndex=original.scrollWidth>original.clientWidth?0:-1;
+    }
+  });
+  size.observe(draft);
+  size.observe(original);
+  size.observe($('#savedBar'));
 }
 function syncPillControls(){
   const p=config.profiles[page],before=saved.profiles[page];
@@ -475,7 +496,9 @@ function syncPillControls(){
   const restore=$('#pillRestore');
   restore.hidden=before.pillLeft==='cpu'&&before.pillRight==='gpu';
   restore.disabled=p.pillLeft===before.pillLeft&&p.pillRight===before.pillRight;
-  restore.title='还原已应用的双栏 · '+pillName(before.pillLeft)+' / '+pillName(before.pillRight);
+  const action=settingsStale()?'还原本窗口原双栏':'还原本布局已应用的双栏';
+  restore.title=action+' · '+pillName(before.pillLeft)+' / '+pillName(before.pillRight);
+  restore.setAttribute('aria-label',action);
 }
 // Update both sides in one draft edit. Expanded slot history stays independent.
 function setPillPair(left,right,action){
@@ -501,9 +524,9 @@ function syncPillPin(){
   if(notice.hidden)return;
   const detail=model.demo?'模拟体验只在此处预览。':'要临时查看双栏，在托盘菜单中选「收起悬浮条」。';
   $('#pillPinGuide').textContent=pinned?
-    (wasPinned?'所有布局已固定展开。':'应用后所有布局都会固定展开。')+detail:
+    (settingsStale()?'草稿中所有布局固定展开。':wasPinned?'所有布局已固定展开。':'应用后所有布局都会固定展开。')+detail:
     '草稿已取消所有布局的固定展开。'+(config.dodge?'应用后，移开鼠标会自动收起。':'应用后仍可手动收起。');
-  $('#pillTogglePin').textContent=pinned?'取消固定':'恢复固定';
+  $('#pillTogglePin').textContent=pinned?'取消固定展开':'恢复固定展开';
   $('#pillTogglePin').title='只更改草稿，应用后对所有布局生效';
 }
 function pillHint(p,state){
@@ -538,6 +561,7 @@ function updateLayoutCompare(){
     button.setAttribute('aria-expanded','false');
     $('#savedPreview').hidden=true;
   }
+  layoutStatus();
 }
 function preview(){
   if(!previewFrame&&tab===1)previewFrame=requestAnimationFrame(()=>{
@@ -553,11 +577,12 @@ function preview(){
       $('#width').textContent='收起 196 × 26 · 展开 '+g.width+' × 48 DIP';
     }
     const activeSlot=p.slots[selected],r=g.slots[selected];
-    const key=JSON.stringify([page,selected,r,stage.clientWidth]);
+    const key=JSON.stringify([page,selected,r,g.width,stage.clientWidth]);
     if(stage.dataset.view!==key){
       stage.dataset.view=key;
       if(r.x<stage.scrollLeft||r.width>stage.clientWidth)stage.scrollLeft=r.x;
       else if(r.x+r.width>stage.scrollLeft+stage.clientWidth)stage.scrollLeft=r.x+r.width-stage.clientWidth;
+      previewEdges(stage);
     }
     const note=(selected+1)+' / '+p.slots.length+'　'+label(activeSlot.id)+' · '+r.width+' DIP';
     const hint=$('#slotAt');
@@ -579,8 +604,9 @@ function preview(){
     if(!prior.hidden){
       const original=saved.profiles[page],geo=geometryFor(original,saved.monitor),bar=$('#savedBar');
       const savedPill=$('#savedPill'),originalTheme=hudColors(original);
-      savedPill.setAttribute('aria-label','已应用。'+paintPill(hudCanvas(savedPill,196,26,k),originalTheme,state,original,saved.dock));
-      const caption='已应用 · '+original.name+' · 收起 '+pillName(original.pillLeft)+' / '+pillName(original.pillRight)+
+      const version=settingsStale()?'原设置':'已应用';
+      savedPill.setAttribute('aria-label',version+'。'+paintPill(hudCanvas(savedPill,196,26,k),originalTheme,state,original,saved.dock));
+      const caption=version+' · '+original.name+' · 收起 '+pillName(original.pillLeft)+' / '+pillName(original.pillRight)+
         ' · 展开 '+original.slots.length+' 项 · '+geo.width+' DIP';
       const heading=prior.querySelector('span');
       if(heading.textContent!==caption)heading.textContent=caption;
@@ -599,7 +625,17 @@ function preview(){
 }
 // The stream reports connection loss without delivering another sample.
 new MutationObserver(preview).observe($('.status'),{attributeFilter:['class']});
-new ResizeObserver(preview).observe($('#preview'));
+// Tabbing previews a possible target without selecting or reordering it.
+// Chromium can leave just a sliver of the focused button inside this scroller.
+$('#preview').addEventListener('focusin',e=>{
+  const stage=e.currentTarget,button=e.target.closest('[data-slot]:focus-visible');
+  if(!button)return;
+  const viewport=stage.getBoundingClientRect(),target=button.getBoundingClientRect();
+  const start=target.left-viewport.left-stage.clientLeft;
+  if(target.width>=stage.clientWidth)stage.scrollLeft+=start+(target.width-stage.clientWidth)/2;
+  else if(start<0)stage.scrollLeft+=start;
+  else if(start+target.width>stage.clientWidth)stage.scrollLeft+=start+target.width-stage.clientWidth;
+});
 function exportPreview(){
   const p=config.profiles[page],g=geometryFor(p),w=Math.max(632,g.width+72),h=506;
   const canvas=document.createElement('canvas'),c=hudCanvas(canvas,w,h,2);
@@ -805,7 +841,7 @@ function slots(){
   $('#slots').innerHTML=p.slots.map((w,i)=>{
     const path=base+i+'.',pos='第 '+(i+1)+' 项';
     return '<div class="slot '+(selected===i?'active':'')+'" data-slot="'+i+'" draggable="true">'+
-      '<button aria-label="编辑第 '+(i+1)+' 项" data-edit="'+i+'" class="grip" aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown" title="拖动排序，或按 Alt + ↑ / ↓ 移动">'+icon('handle',18)+String(i+1).padStart(2,'0')+'</button>'+
+      '<button aria-label="编辑第 '+String(i+1).padStart(2,'0')+' 项" data-edit="'+i+'" class="grip" aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown" title="拖动排序，或按 Alt + ↑ / ↓ 移动">'+icon('handle',18)+String(i+1).padStart(2,'0')+'</button>'+
       slotSelector(path,choices,w,i)+select(path+'style',styles,w.style,'第 '+(i+1)+' 项样式')+
       '<button data-move="-1" aria-label="上移" title="上移'+pos+'" '+(i?'':'disabled')+'>'+icon('up')+'</button>'+
       '<button data-move="1" aria-label="下移" title="下移'+pos+'" '+(i===p.slots.length-1?'disabled':'')+'>'+icon('down')+'</button>'+
@@ -818,15 +854,30 @@ function slots(){
   preview();
 }
 function layoutStatus(){
-  $('#layoutStatus').textContent='正在使用「'+saved.profiles[model.page].name+'」'+(saved.auto?'　随场景切换':'　固定布局');
+  const stale=settingsStale(),version=stale?'原设置':'已应用';
+  const label=stale?'布局待同步，预览保留本窗口的修改':
+    '正在使用「'+saved.profiles[model.page].name+'」'+(saved.auto?'　随场景切换':'　固定布局');
+  if($('#layoutStatus').textContent!==label)$('#layoutStatus').textContent=label;
+  setText($('#compareLayout').lastChild,'对照'+version);
+  setAttr($('#savedPreview .preview-scroll'),'aria-label',version+'的展开预览，可横向滚动');
   const button=$('#useProfile'),chosen=!config.auto&&config.page===page;
-  const pending=saved.auto||saved.page!==page;
+  const pending=chosen&&(saved.auto||saved.page!==page);
+  // A selected profile can still have unapplied edits. Scope this cue to
+  // the displayed layout and shared placement, never another page's draft.
+  const p=config.profiles[page],original=saved.profiles[page];
+  const edited=pending||!$('#compareLayout').disabled||config.horizon.pinned!==saved.horizon.pinned||
+    config.dockOffset!==saved.dockOffset||p.name!==original.name||JSON.stringify(p.scenes)!==JSON.stringify(original.scenes);
+  const state=$('#previewState'),caption=edited?'草稿预览 · 未应用':'悬浮条预览';
+  if(state.textContent!==caption)state.textContent=caption;
+  state.toggleAttribute('data-draft',edited);
   button.disabled=chosen;
-  button.innerHTML=chosen?icon('check')+(pending?'待应用此布局':model.page===page?'正在使用':'已选此布局'):
-    icon('pin')+'始终用这套布局';
+  const action=!chosen?'始终用这套布局':stale?'草稿已选此布局':pending?'待应用此布局':model.page!==page?'已选此布局':
+    edited?'当前布局 · 待应用':'正在使用';
+  if(button.textContent!==action)button.innerHTML=(!chosen?icon('pin'):edited?'':icon('check'))+action;
   button.title=chosen?'':'关闭按场景切换，始终使用这套布局';
 }
 function sceneSummary(){
+  layoutStatus();
   for(const input of $$('#layout [data-scene]')){
     const index=config.profiles.findIndex(p=>p.scenes.includes(input.dataset.scene));
     const name=index<0?'常用布局':index===page?'本布局':config.profiles[index].name||'未命名';
@@ -851,13 +902,13 @@ $('#layout').addEventListener('change',e=>{
   if(e.target.dataset.path==='horizon.pinned')
     $('#layout [data-path="dodge"]').closest('label').outerHTML=autoCollapseControl();
   if(['horizon.pinned','dodge'].includes(e.target.dataset.path))syncPillPin();
-  if(e.target.dataset.path==='auto'){layoutStatus();sceneSummary()}
+  if(e.target.dataset.path==='auto')sceneSummary();
+  else if(['horizon.pinned','dockOffset'].includes(e.target.dataset.path))layoutStatus();
 });
 function workshop(){
   const c=config,p=c.profiles[page],h=c.horizon,base='profiles.'+page+'.';
   const active=themeId(p.theme),t=model.themes[active];
   segment($('#profiles'),c.profiles.map(x=>x.name),page,'data-profile');
-  layoutStatus();
   previewTools();
   syncPillControls();
   syncPillPin();
@@ -902,7 +953,7 @@ function workshop(){
     check('horizon.ceilingKiss','悬停 260 ms 展开',h.ceilingKiss)+autoCollapseControl()+
     check('horizon.topEdgeWheel','展开时滚轮切换布局',h.topEdgeWheel)+check('gamePassThrough','与游戏同屏时隐藏',c.gamePassThrough)+
     check('reduceMotion','减少动态效果',c.reduceMotion)+check('logging','本地记录',c.logging)+'</div>'+
-    '<p class="text">单击小条展开。左键点读数看详情，中键点读数直接看该项走势。单击曲线定格，再点一次回到实时。</p>'+
+    '<p class="text">单击小条展开。左键点读数看详情，中键点读数直接看该项走势。单击曲线定格，再点曲线或顶部「定格」回到实时。</p>'+
     '<h3>使用此布局的场景</h3><p class="text" id="sceneSummary"></p><div class="checks">'+Object.entries(scenes).map(([id,name])=>
       '<label><input type="checkbox" data-scene="'+id+'" '+(p.scenes.includes(id)?'checked':'')+'><span>'+name+'<small></small></span></label>').join('')+'</div>'+
     '<h3>资源使用</h3><div class="switches">'+check('lite','轻量绘制',c.lite)+check('fullGpu','完整显卡诊断',c.fullGpu)+'</div>'+
@@ -910,7 +961,7 @@ function workshop(){
   $('#probes').innerHTML=field('线路 A · 系统路由',input('direct',c.direct,'text','placeholder="IPv4 或 IPv4:端口" maxlength="64"'))+
     field('线路 B · 对照或本机代理',input('proxy',c.proxy,'text','placeholder="http://127.0.0.1:7890/1.1.1.1:443" maxlength="100"'))+
     '<p class="text">留空关闭探测。IPv4 使用 ICMP，附加端口后使用 TCP。仅线路 B 的本机 HTTP 代理格式执行 CONNECT。丢失率表示探测失败比例。</p>';
-  sceneSummary();slots();
+  slots();sceneSummary();
 }
 function formatMaterial(k,value){
   return k==='opacity'?Math.round(value*100)+'%':k==='cut'?value+' DIP':Number(value).toFixed(2);
@@ -949,10 +1000,20 @@ $('#workshop').addEventListener('keydown',e=>{
   if(!step&&(!previewButton||!['Home','End'].includes(e.key)))return;
   e.preventDefault();
   const next=Math.max(0,Math.min(limit,step?index+step:e.key==='Home'?0:limit));
-  if(e.altKey&&next!==index)moveSlot(index,next);
+  const reorder=e.altKey&&next!==index;
+  if(reorder)moveSlot(index,next);
   else selectSlot(next);
   if(handle)$('.slot.active .grip').focus();
-  else requestAnimationFrame(()=>$('#preview [data-slot="'+next+'"]')?.focus({preventScroll:true}));
+  else{
+    // Only a reorder can replace the canvas overlay. Immediate navigation
+    // must not steal focus back from a Tab press on the following frame.
+    const focus=()=>$('#preview [data-slot="'+next+'"]')?.focus({preventScroll:true});
+    if(!reorder)focus();
+    else requestAnimationFrame(()=>{
+      if(tab===1&&(document.activeElement===previewButton||
+        !previewButton.isConnected&&document.activeElement===document.body))focus();
+    });
+  }
 });
 $('#workshop').addEventListener('dragstart',e=>{
   const b=e.target.closest('[data-slot]');
@@ -1043,7 +1104,7 @@ $('#workshop').addEventListener('click',e=>{
     case 'pillSwap':setPillPair(p.pillRight,p.pillLeft,'已交换');break;
     case 'pillRestore':case 'pillReset':{
       const before=saved.profiles[page];
-      if(el.id==='pillRestore')setPillPair(before.pillLeft,before.pillRight,'已还原已应用的双栏');
+      if(el.id==='pillRestore')setPillPair(before.pillLeft,before.pillRight,settingsStale()?'已还原原双栏':'已还原已应用的双栏');
       else setPillPair('cpu','gpu','已恢复默认双栏');
       $('#pillLeft').focus({preventScroll:true});
       break;

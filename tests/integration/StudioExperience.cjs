@@ -18,6 +18,7 @@ module.exports=async function experience({p,ok,shot,clickTab,commands,dir}){
     return text.slice(1).split('\r\n');
   };
   const syncView=async()=>{
+    await p.evaluate(()=>StudioView.settled());
     await p.waitForFunction(async()=>{
       const a=(await api('init')).view,b=StudioView.options;
       return a&&Object.keys(b).every(k=>JSON.stringify(a[k])===JSON.stringify(b[k]));
@@ -32,6 +33,7 @@ module.exports=async function experience({p,ok,shot,clickTab,commands,dir}){
   await check(()=>!dirty&&group===0&&!paused&&range==='fast'&&$('#vitalStrip').childElementCount===4&&
     $$('#vitalStrip .spark path').length===3,'daily view has four live cards and three real trend insets');
   await cleanShot('studio-daily');
+  await require('./StudioStability.cjs')({p,check});
   for(const colorScheme of ['light','dark']){
     await p.emulateMedia({forcedColors:'active',colorScheme});
     await check(()=>{
@@ -244,6 +246,7 @@ module.exports=async function experience({p,ok,shot,clickTab,commands,dir}){
   await check(()=>!paused&&document.activeElement===$('#chart'),'Escape from a disappearing analysis control restores chart focus');
 
   await require('./StudioPairs.cjs')({p,check,ok,click,key,cleanShot,csv,resize});
+  await require('./StudioSamples.cjs')({p,check,ok,click,key,cleanShot,resize});
 
   await check(()=>{
     const sample=model.sample,plane=model.aether,scale=range,d=domain;
@@ -668,6 +671,9 @@ module.exports=async function experience({p,ok,shot,clickTab,commands,dir}){
       !$('#includeEvidence').checked&&$('#log [data-copy-audit]').textContent.includes('复制摘要');
   },'returning to a trace brings the timeline into view and clears inclusion of sensitive text');
   await key('Escape');
+  await require('./StudioDaily.cjs')({p,check,ok,click,key,cleanShot,resize,clickTab});
+  await require('./StudioWorkshop.cjs')({p,check,ok,click,key,cleanShot,resize,clickTab});
+  await require('./StudioShortcuts.cjs')({p,check,ok,click,key,cleanShot,resize,clickTab,dir,syncView});
   for(const [w,h] of [[981,320],[1093,320],[1251,320],[1440,320],[981,538],[1024,576],[1260,635]]){
     await resize(w,h);
     ok(await p.evaluate(()=>['#proToggle','#paper','#followPaper'].every(s=>{

@@ -2,6 +2,9 @@
 param(
     [string]$Candidate,
     [switch]$Fixture,
+    [switch]$VisualMatrix,
+    [switch]$BrowserZoom,
+    [switch]$Accessibility,
     [string]$WorkRoot,
     [string]$Dotnet='dotnet',
     [string]$OfflineFeed,
@@ -13,12 +16,19 @@ $ErrorActionPreference='Stop'
 $root=[IO.Path]::GetFullPath("$PSScriptRoot\..\..")
 if(!$WorkRoot){$WorkRoot=Join-Path $root '.build'}
 if($Candidate -and $Fixture){throw 'Use either -Fixture or -Candidate, not both.'}
+$suites=@(@($VisualMatrix,$Accessibility,$BrowserZoom) | Where-Object {$_})
+if($suites.Count -and !$Fixture){throw 'Visual, zoom and accessibility tests are for synthetic fixture data only.'}
+if($suites.Count -gt 1){throw 'Use a separate fixture run for each browser suite.'}
 $dir=[IO.Path]::GetFullPath((Join-Path $WorkRoot ('studio-'+[Guid]::NewGuid().ToString('N'))))
 $folder=Join-Path $dir 'test-data'
 New-Item -ItemType Directory -Path $folder -Force | Out-Null
 $node=(Get-Command node.exe -ErrorAction Stop).Source
 & $node -e "require.resolve('playwright')"
 if($LASTEXITCODE -ne 0){throw 'Install Playwright for Node or set NODE_PATH to its module directory.'}
+if($Accessibility){
+    & $node -e "require.resolve('@axe-core/playwright')"
+    if($LASTEXITCODE -ne 0){throw 'Install @axe-core/playwright or set NODE_PATH to its module directory.'}
+}
 $flags='--test --offscreen --open'
 $browserArgs=@($dir,"--measure=$MeasureSeconds")
 $run=$null
@@ -85,7 +95,8 @@ try{
         $state=Get-Content -LiteralPath "$folder\status.json" -Raw -Encoding UTF8 | ConvertFrom-Json
         if($state.locked -or ($state.gamePresent -and !$AllowActiveGame)){throw 'Use the offline fixture or wait for an unlocked, idle desktop.'}
     }
-    & $node "$PSScriptRoot\Studio.cjs" @browserArgs | Tee-Object -FilePath "$dir\studio.txt"
+    $driver=if($VisualMatrix){'StudioMatrix.cjs'}elseif($Accessibility){'StudioAccessibility.cjs'}elseif($BrowserZoom){'StudioZoom.cjs'}else{'Studio.cjs'}
+    & $node (Join-Path $PSScriptRoot $driver) @browserArgs | Tee-Object -FilePath "$dir\studio.txt"
     if($LASTEXITCODE -ne 0){throw 'Studio checks failed.'}
     $elapsed=[Diagnostics.Stopwatch]::StartNew()
     Wait-PulseController $false

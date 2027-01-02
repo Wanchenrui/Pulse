@@ -194,6 +194,15 @@ static unsafe partial class Shell
     static string Quantity(double v, string unit, string digits = "0") =>
         double.IsFinite(v) ? Catalog.N(v, digits) + unit : "—";
 
+    static string MissingFrameReason(Sample s)
+    {
+        // As in Studio, absence of a submitting window alone does not mean
+        // capture is restricted. Require a report from the active backend.
+        var backend = s.Backend ?? "";
+        return !s.ForegroundFrames && (backend.Contains("受限") || backend.Contains("ETW 停止") || backend.Contains("无法打开"))
+            ? "前台帧采集受限" : Catalog.MissingFrames(s);
+    }
+
     static string ThermalReadout(bool enabled, Sample s)
     {
         bool measured = s.CpuTemp is >= 1 and <= 125;
@@ -272,10 +281,11 @@ static unsafe partial class Shell
         else if (d.Tab == HudBlade.Pacing)
         {
             bool valid = Catalog.CanShowFrames(s);
+            d.FramesUnavailable = !valid;
             d.Fps = valid ? Quantity(s.Fps, "", "0.#") : "—";
             d.P99 = valid ? Quantity(s.P99, "", "0.##") : "—";
             d.Low = "1% Low    " + (valid ? Quantity(s.Low, " FPS", "0.#") : "—");
-            d.Source = !valid ? Catalog.MissingFrames(s) : string.IsNullOrWhiteSpace(s.FrameSource) ? "前台应用" :
+            d.Source = !valid ? MissingFrameReason(s) : string.IsNullOrWhiteSpace(s.FrameSource) ? "前台应用" :
                 string.IsNullOrWhiteSpace(s.Backend) ? s.FrameSource : s.FrameSource + "   " + s.Backend;
             ReadSeries(d, "fps", valid, s.Time, true);
         }
@@ -398,6 +408,12 @@ static unsafe partial class Shell
         {
             case >= 0 and <= 3:
                 SelectDrawerTab(hit);
+                break;
+            case HudBlade.Resume:
+                if (!drawer.CanResume) break;
+                ResetReadout();
+                drawer.Hover = -1;
+                panelDirty = true;
                 break;
             case HudBlade.Probe:
                 if (drawer.Held) ResetReadout();

@@ -10,16 +10,37 @@ const evidenceNames={Valid:'有效',Insufficient:'样本不足',DeliveryDelayed:
 const themes={'obsidian-glass':'深海','porcelain-light':'白瓷','tactical-oled':'熄灯'};
 const themeId=v=>Object.hasOwn(themes,v)?v:['nano','crt'].includes(v)?'tactical-oled':'obsidian-glass';
 const hasOwn=(x,k)=>Object.prototype.hasOwnProperty.call(x,k);
+// Live refreshes can touch hundreds of fields. Preserve selected text and
+// accessibility nodes, and leave unchanged controls alone between samples.
+function setText(el,value){
+  const next=String(value??'');
+  if(el.textContent===next)return;
+  if(el.firstChild?.nodeType===3&&el.firstChild===el.lastChild)el.firstChild.data=next;
+  else el.textContent=next;
+}
+function setAttr(el,name,value){
+  const next=String(value);
+  if(el.getAttribute(name)!==next)el.setAttribute(name,next);
+}
+function setHidden(el,hidden){
+  if(el.hidden!==hidden)el.hidden=hidden;
+}
+// A draft in another window can outlive its copy of the applied settings.
+// Telemetry stays useful, but that copy no longer describes the active policy.
+const settingsStale=()=>model?.revision>saved?.revision||$('#conflict').hidden===false;
 
 let model, config, saved, labels, liveSample, liveAether, series, archive=null;
 let page=0, tab=0, group=0, domain=0, selected=0, pin=null, paused=false, dirty=false, saving=false;
 let connected=false, stopped=false, syncing=false, key='', popupTimer, history=[], logAt=0;
 let streamController, streamTimer, streamWatch, streamSequence=0, reconnects=0, range='fast', switching=false;
 const pageId=crypto.randomUUID().replaceAll('-','');
+let pageSequence=0;
 let token=location.hash.slice(1);
 window.history.replaceState(null,'','/');
 
 const paths={
+  star:'m12 2 3 6.5 7 .9-5.2 5 1.3 7L12 18l-6.1 3.4 1.3-7-5.2-5 7-.9Z',
+  help:'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0ZM9 9a3 3 0 0 1 6 0c0 2-3 2-3 5m0 3h.01',
   cpu:'M6 6h12v12H6ZM9 2v4m6-4v4M9 18v4m6-4v4M2 9h4m-4 6h4m12-6h4m-4 6h4M10 10h4v4h-4Z',
   gpu:'M2 5h20v12H2ZM7 17v3m4-3v3m4-3v3M6 11h.1M10 11h.1M19 11a3 3 0 1 1-6 0 3 3 0 1 1 6 0',
   memory:'M2 6h20v12H2ZM6 10v3m4-3v3m4-3v3m4-3v3M5 18v2m4-2v2m6-2v2m4-2v2',
@@ -45,6 +66,7 @@ const paths={
   table:'M3 5h18v14H3ZM3 10h18M9 10v9M15 10v9',
   sliders:'M4 6h7m4 0h5M4 12h3m4 0h9M4 18h11m4 0h1M13 4v4M9 10v4M17 16v4',
   search:'M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14Zm5 12 4 4',
+  sort:'m7 9 5-5 5 5m0 6-5 5-5-5',
   copy:'M9 9h10v11H9ZM5 15H4V4h11v1'
 };
 const icon=(id,size=16)=>'<svg aria-hidden="true" viewBox="0 0 24 24" width="'+size+'" height="'+size+'" fill="none" stroke="currentColor" stroke-width="'+(id==='handle'?3:id==='pause'?3:1.8)+'" stroke-linecap="round" stroke-linejoin="round"><path d="'+paths[id]+'"/></svg>';
@@ -82,6 +104,23 @@ const select=(path,opts,val,title='')=>'<select '+(title?'aria-label="'+esc(titl
 const input=(path,val,type='text',extra='')=>'<input data-path="'+path+'" type="'+type+'" value="'+esc(val)+'" '+extra+'>';
 const check=(path,title,enabled,help='',disabled=false)=>'<label class="switch"><span><b>'+esc(title)+'</b>'+(help?'<small>'+esc(help)+'</small>':'')+'</span><input role="switch" type="checkbox" data-path="'+path+'" '+(enabled?'checked':'')+(disabled?' disabled':'')+'></label>';
 const panel=(pairs,note='')=>'<dl class="values">'+pairs.map(([k,v,at])=>'<div><dt>'+esc(k)+(at?'<time>'+esc(at)+'</time>':'')+'</dt><dd>'+esc(v)+'</dd></div>').join('')+'</dl>'+(note?'<p class="text">'+esc(note)+'</p>':'');
+function updateValues(el,pairs,note=''){
+  const list=el.firstElementChild,rows=list?.children;
+  if(!list?.matches('dl.values')||rows.length!==pairs.length||!!list.nextElementSibling!==!!note||
+      pairs.some(([label,,at],i)=>{
+        const dt=rows[i].firstElementChild;
+        return dt.firstChild?.textContent!==label||!!dt.lastElementChild!==!!at;
+      })){
+    el.innerHTML=panel(pairs,note);
+    return;
+  }
+  pairs.forEach(([,value,at],i)=>{
+    const row=rows[i];
+    setText(row.lastElementChild,value);
+    if(at)setText(row.firstElementChild.lastElementChild,at);
+  });
+  if(note)setText(list.nextElementSibling,note);
+}
 function segment(el,names,active,attr){
   el.innerHTML=names.map((t,i)=>'<button '+attr+'="'+i+'" aria-pressed="'+(active===i)+'" class="'+(active===i?'sel':'')+'">'+esc(t)+'</button>').join('');
 }
@@ -123,8 +162,9 @@ function renderAetherStrip(){
   const row=(title,value)=>'<div><span>'+esc(title)+'</span><strong>'+esc(value)+'</strong></div>';
   const strip=$('#aetherStrip');
   // Keep both counts separately labeled. Their units are processes.
-  strip.innerHTML=row('CPU 让路',a.packingCount+' 项')+row('内存保护',a.shieldedCount+' 项')+
+  const html=row('CPU 让路',a.packingCount+' 项')+row('内存保护',a.shieldedCount+' 项')+
     row('作业限速',a.governorActive?a.governorRatePct+'%':'未限速');
+  if(strip.innerHTML!==html)strip.innerHTML=html;
 }
 function details(){renderDetails()}
 // Keep the measured temperature visible independently of permission to act.
@@ -134,7 +174,8 @@ function packageReading(s,stage){
   const verified=known&&finite(s.cpuStamp)&&s.cpuStamp>0&&s.packageVerified===true;
   const value=known?num(s.cpuTemp)+' °C':'—';
   const source=s.cpuSource?.trim()||(known?'温度来源未标明':'未收到封装温度读数');
-  const status=!saved.brain.thermal?'自动温控已关':verified?'温控判断 G'+stage:
+  const status=settingsStale()?(verified?'温控读数 G'+stage+' · 配置待同步':'温控配置待同步'):
+    !saved.brain.thermal?'自动温控已关':verified?'温控判断 G'+stage:
     stage>0?'G'+stage+' 待复核':'温控只读';
   return {value,verified,source,status};
 }
@@ -173,8 +214,10 @@ async function audit(){ await refreshAudit(true) }
 
 async function api(cmd){
   let res;
+  if(cmd==='hide'||cmd==='wake')cmd+=' '+pageId+' '+(++pageSequence);
   try{
-    res=await fetch('/api',{method:'POST',body:(key?key+' ':'')+cmd,cache:'no-store',signal:AbortSignal.timeout(9000)});
+    res=await fetch('/api',{method:'POST',body:(key?key+' ':'')+cmd,cache:'no-store',
+      keepalive:cmd.startsWith('viewprefs '),signal:AbortSignal.timeout(9000)});
   }catch{throw Error('未收到本机控制台的响应')}
   if(!res.ok)throw Error('本地会话已失效，请从托盘重新打开');
   const result=await res.json();
@@ -197,10 +240,12 @@ function syncSampleLabels(){
   $('#cores').setAttribute('aria-label','各逻辑处理器的'+live+'负载');
 }
 function fault(e){
+  const wasConnected=connected;
   connected=false;
-  $('#error span').textContent=e.message||'暂时无法连接本机控制台';
-  $('#error').hidden=false;
-  $('#state').textContent='连接中断';
+  if(wasConnected){StudioView.interrupt();StudioGuide.connectionChanged()}
+  setText($('#error span'),e.message||'暂时无法连接本机控制台');
+  setHidden($('#error'),false);
+  setText($('#state'),'连接中断');
   $('.status').classList.add('disconnected');
   document.documentElement.dataset.offline='true';
   syncSampleLabels();
@@ -216,10 +261,10 @@ function fault(e){
 function online(){
   reconnects=0;
   if(!connected){
-    connected=true;syncSampleLabels();
+    connected=true;syncSampleLabels();StudioGuide.connectionChanged();
     if(tab===0&&paused&&$('#pause').dataset.offline==='true')draw();
   }
-  $('#error').hidden=true;
+  setHidden($('#error'),true);
   $('.status').classList.remove('disconnected');
   delete document.documentElement.dataset.offline;
   const state=model.demo?'模拟体验':(model.testing?'验证 · ':'')+(model.sample.locked?'节能':'采样中');
@@ -234,18 +279,54 @@ function ask(message,title='确认修改',verb='确认应用'){
   d.showModal();
   return new Promise(resolve=>d.onclose=()=>resolve(d.returnValue==='yes'));
 }
-// A web-only preference. The three HUD palettes are independent.
-function paperMode(night){
-  document.documentElement.dataset.night=String(night);
-  $('#paper').setAttribute('aria-pressed',String(night));
-  $('#paper span').textContent=night?'日间':'夜间';
-  if(model&&tab===0&&$('#groups').childElementCount)draw();
-  if(trialDialog.open&&trialResult)paintTrial();
+// A single viewport crossfade includes the canvases. No per-row transitions,
+// animated sensor ticks or timed repaints when an OS preference changes.
+let appearanceTransition=null,appearanceGeneration=0;
+function paperMode(night,manual=false){
+  const root=document.documentElement;
+  const generation=++appearanceGeneration;
+  appearanceTransition?.skipTransition();
+  appearanceTransition=null;
+  const apply=()=>{
+    if(generation!==appearanceGeneration)return;
+    // Hover transitions must not leave buttons in the old palette when the
+    // chart is captured. Release the temporary override after the next paint.
+    if(root.dataset.night!==undefined&&root.dataset.night!==String(night))root.dataset.swapping='';
+    if(root.hasAttribute('data-swapping')){
+      requestAnimationFrame(()=>requestAnimationFrame(()=>{
+        if(generation===appearanceGeneration)delete root.dataset.swapping;
+      }));
+    }
+    root.dataset.night=String(night);
+    setAttr($('#paper'),'aria-pressed',night);
+    setText($('#paper span'),night?'日间':'夜间');
+    if(model&&tab===0&&$('#groups').childElementCount)chart(true);
+    if(trialDialog.open&&trialResult)paintTrial();
+  };
+  const animate=manual&&document.startViewTransition&&!document.hidden&&
+    root.dataset.night!==undefined&&root.dataset.night!==String(night)&&root.dataset.reduced!=='true'&&
+    matchMedia('(prefers-reduced-motion:no-preference) and (forced-colors:none)').matches;
+  if(!animate){apply();return}
+  let transition;
+  try{transition=document.startViewTransition(apply)}catch{apply();return}
+  appearanceTransition=transition;
+  // Rapid toggles cancel the snapshot, not the requested appearance.
+  transition.ready.catch(()=>{});
+  transition.finished.finally(()=>{
+    if(appearanceTransition===transition)appearanceTransition=null;
+  });
+}
+function focusHeading(){
+  const heading=$('main>section:not([hidden]) h1');
+  if(heading){
+    window.scrollTo(0,0);
+    heading.focus({preventScroll:true});
+  }
 }
 $('.skip-link').addEventListener('click',e=>{
   e.preventDefault();
-  const start=$('main>section:not([hidden]) button:not(:disabled):not([hidden])');
-  (start||$('main')).focus();
+  if($('main').inert){$('#retry').focus();return}
+  focusHeading();
 });
 
 function draftChanges(){
@@ -288,6 +369,11 @@ function draftChanges(){
     }else if(a&&b&&typeof a==='object'&&!Array.isArray(a)){
       for(const field of new Set([...Object.keys(a),...Object.keys(b)])){
         if(field==='revision')continue;
+        if(k==='brain'&&field==='dryRun'){
+          const mode=dry=>dry?'只记录建议':'允许调整';
+          if(a.dryRun!==b.dryRun)items.push([where+' / 执行方式',mode(a.dryRun),mode(b.dryRun)]);
+          continue;
+        }
         const name=['profiles','rules','slots'].includes(field)?'':names[field]||field;
         collect(a[field],b[field],[where,name].filter(Boolean).join(' / '),field);
       }
@@ -357,17 +443,23 @@ async function save(){
     toast(model.demo?'已应用到本次模拟体验':'已保存并应用');
   }catch(e){
     toast(e.message);
-    if(/重新载入|其他页面|冲突/.test(e.message))$('#conflict').hidden=false;
+    if(/重新载入|其他页面|冲突/.test(e.message))showConflict();
   }finally{saving=false;$('main').inert=false;mark()}
+}
+function showConflict(){
+  if(!$('#conflict').hidden)return;
+  $('#conflict').hidden=false;
+  if(tab===1){layoutStatus();syncPillControls();syncPillPin();preview()}
+  if(tab===2)showTemperatureSource();
 }
 async function checkConfig(){
   if(syncing||saving||model.revision<=saved.revision)return;
-  if(dirty){$('#conflict').hidden=false;return}
+  if(dirty){showConflict();return}
   syncing=true;
   try{
     const fresh=await api('config');
     if(!dirty&&!saving&&fresh.revision>saved.revision)adopt(fresh);
-    else if(fresh.revision>saved.revision)$('#conflict').hidden=false;
+    else if(fresh.revision>saved.revision)showConflict();
   }catch(e){toast(e.message)}
   finally{syncing=false}
 }
@@ -412,8 +504,8 @@ async function reconcile(merge){
   finally{syncing=false}
 }
 
-function go(i){
-  if(i===tab)return;
+function go(i,focus=true){
+  if(i===tab){if(focus)focusHeading();return}
   if((i===1||i===2)&&updateInProgress())return toast('更新中。可在“版本更新”取消下载，或等安装完成后再修改设置。');
   if(tab===0){replaySerial++;markX=null;scrub=null;if(archive)pause(false)}
   if(tab===3)evidenceChoice(false);
@@ -431,12 +523,16 @@ function go(i){
   if(i===2)rules();
   if(i===3){$('#seeFeedback').hidden=true;cause();audit()}
   if(i===4)readVersion();
+  // Retain the rail's keyboard position on direct navigation. A link or
+  // command that hides the invoking control needs a new focus destination.
+  if(focus)focusHeading();
+  $('#pageStatus').textContent=focus?'':'已打开 '+$('nav .active').textContent;
 }
 let updateView=0;
 function requestedPage(ticket){
   if($('dialog[open]')||!ticket||ticket===updateView||document.hidden||saving||$('#confirm').open||dragging>=0)return;
   updateView=ticket;
-  if(tab===4)readVersion();else go(4);
+  if(tab===4)readVersion();else go(4,false);
   api('viewed '+ticket).catch(()=>{if(updateView===ticket)updateView=0});
 }
 function appendRows(tail){
@@ -503,7 +599,13 @@ async function connect(){
     arm();
     // POST keeps the per-tab capability out of URLs and referrers.
     const response=await fetch('/api/stream',{method:'POST',cache:'no-store',signal:control.signal,
-      body:key+' stream '+range+' '+(model.cursor||0)+' '+(model.eventId||0)+' '+pageId});
+      body:key+' stream '+range+' '+(model.cursor||0)+' '+(model.eventId||0)+' '+pageId+' '+(++pageSequence)});
+    if(stopped||generation!==streamSequence)return;
+    if(response.status===429){
+      clearTimeout(streamWatch);
+      fault(new Error('已有 4 个页面在监看，请关闭一个页面后重新连接。'));
+      return;
+    }
     if(!response.ok||!response.body)throw Error('控制台已断开，请从托盘重新打开');
     if(document.hidden)api('hide').catch(()=>{});
     const reader=response.body.getReader(),decoder=new TextDecoder();
@@ -593,11 +695,23 @@ window.addEventListener('pagehide',()=>{
 window.addEventListener('pageshow',e=>{if(e.persisted){stopped=false;connect()}});
 document.addEventListener('visibilitychange',()=>{
   if(!key||stopped)return;
-  if(document.hidden){api('hide').catch(()=>{});return}
+  if(document.hidden){StudioView.interrupt();api('hide').catch(()=>{});return}
   api('wake').then(()=>{if(!connected)connect()}).catch(()=>connect());
   if(tab===4||updateInProgress())readVersion();
 });
 document.addEventListener('keydown',e=>{
+  if(e.defaultPrevented||e.isComposing||e.keyCode===229)return;
+  // Alt+1…5 opens a page directly. Digits alone stay free for charts and
+  // fields, and nothing fires while a dialog or an input method is active.
+  if(!e.ctrlKey&&!e.metaKey&&model&&!saving&&!$('dialog[open]')&&
+     !e.target.closest?.('input,textarea,select,[contenteditable]')){
+    if(e.altKey&&!e.shiftKey&&/^[1-5]$/.test(e.key)){
+      e.preventDefault();if(!e.repeat)go(+e.key-1);return;
+    }
+    if(!e.altKey&&['?','？'].includes(e.key)){
+      e.preventDefault();if(!e.repeat)$('#measureKeys').click();return;
+    }
+  }
   if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='s'&&!e.altKey){
     e.preventDefault();
     if(config&&dirty&&!$('dialog[open]'))save();
@@ -613,7 +727,7 @@ document.addEventListener('click',async e=>{
     return;
   }
   if(!model)return;
-  if(el.dataset.tab!=null){go(+el.dataset.tab);return}
+  if(el.dataset.tab!=null){go(+el.dataset.tab,false);return}
   if(el.dataset.open!=null){go(+el.dataset.open);return}
   if(el.id==='save'){await save();return}
   if(el.id==='discard'){

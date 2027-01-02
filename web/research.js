@@ -14,6 +14,7 @@ const PulseResearch=(()=>{
     btn.setAttribute('aria-pressed',String(proMode));
     btn.title=proMode?'收起研究工具':'展开实时引擎遥测和选区深度统计';
     $('#proBrainPanel').hidden=!proMode;
+    $('#learning').open=proMode;
     $('#ribbonLegend').hidden=!proMode||$('#ribbon').hidden;
     const stats=$('#interval .pro-stats');
     if(stats)stats.open=proMode;
@@ -41,26 +42,38 @@ const PulseResearch=(()=>{
       b.setAttribute('aria-pressed',String(chosen));
     }
   }
-  const setText=(el,value)=>{if(el.textContent!==value)el.textContent=value};
-  function setVital(id,value,sub,tone=''){
+  function setVital(id,value,sub,tone='',temperature='',extra=''){
     const card=$(id);
     if(card.dataset.tone!==tone)card.dataset.tone=tone;
-    setText(card.querySelector('.vital-value'),value);
+    const reading=card.querySelector('.vital-value');
+    if(temperature){
+      if(!reading.lastElementChild){
+        const detail=document.createElement('span');detail.className='temp';
+        reading.replaceChildren(document.createTextNode(value),detail);
+      }
+      if(reading.firstChild.data!==value)reading.firstChild.data=value;
+      setText(reading.lastElementChild,' · '+temperature);
+    }else setText(reading,value);
     setText(card.querySelector('.vital-sub'),sub);
     card.dataset.hint??=card.title;
-    card.title=[card.dataset.hint,sub].filter(Boolean).join(' · ');
+    setAttr(card,'title',[card.dataset.hint,sub].filter(Boolean).join(' · ')+extra);
   }
   // The inset uses the live ring even while the large chart is frozen.
   // X is elapsed time, not row number. Never draw through an interrupted poll.
+  const sparkState=new WeakMap();
   function spark(card,id){
     const svg=$(card+' .spark'),r=model.series,times=r.time,values=r[id]||[],end=times.at(-1);
     const step=range==='slow'?5000:1000;
     const start=end-30*step,from=times.findIndex(t=>t>=start);
     const key=[model.cursor,range,from,end,id].join('/');
-    if(svg.dataset.key===key){$(card).title+=svg.dataset.hint||'';return}
-    svg.dataset.key=key;svg.dataset.hint='';
+    const last=sparkState.get(svg);
+    if(last?.key===key)return last.hint;
     const available=from<0?[]:values.slice(from).filter(finite);
-    if(available.length<2||!finite(values.at(-1))){svg.replaceChildren();return}
+    if(available.length<2||!finite(values.at(-1))){
+      if(svg.childElementCount)svg.replaceChildren();
+      sparkState.set(svg,{key,hint:''});
+      return '';
+    }
     const floor=Math.min(...available),ceiling=Math.max(...available);
     const mid=(floor+ceiling)/2,span=Math.max(ceiling-floor,id==='available'?1:15);
     let d='',x,y,open=false;
@@ -72,10 +85,13 @@ const PulseResearch=(()=>{
       y=(13-19*(value-mid)/span).toFixed(2);
       d+=(open?'L':'M')+x+' '+y;open=true;
     }
-    svg.innerHTML='<path d="'+d+'"/><circle cx="'+x+'" cy="'+y+'" r="2.5"/>';
-    const el=$(card);
-    svg.dataset.hint='。小图为最近 '+num((end-times[from])/1000,1)+' 秒的'+label(id)+'，独立刻度';
-    el.title+=svg.dataset.hint;
+    if(!svg.firstElementChild)svg.innerHTML='<path/><circle r="2.5"/>';
+    setAttr(svg.firstElementChild,'d',d);
+    setAttr(svg.lastElementChild,'cx',x);
+    setAttr(svg.lastElementChild,'cy',y);
+    const hint='。小图为最近 '+num((end-times[from])/1000,1)+' 秒的'+label(id)+'，独立刻度';
+    sparkState.set(svg,{key,hint});
+    return hint;
   }
   function updateVitals(){
     if(!model)return;
@@ -86,34 +102,32 @@ const PulseResearch=(()=>{
       a.paused?'让路已暂停':a.authority==='Blocked'?'只读保护':a.authority==='Recovering'?'正在恢复':
       a.authority==='Releasing'?'正在撤回':a.authority==='Candidate'?'等待确认':a.governorActive?'正在限速':
       a.packingCount?'后台让路中':a.shieldedCount?'内存保护中':a.authority==='Active'?'自动护航':
-      saved.brain.dryRun?'只记录建议':'只读监看';
+      settingsStale()?'配置待同步':saved.brain.dryRun?'只记录建议':'只读监看';
     const detail=!connected?'下列为上次采样':!ready?'等待完整读数':s.locked?'暂停常规采样':warn&&alert!==status?(alert||'查看上方预警'):
       a.pendingCount?'待恢复 '+a.pendingCount+' 项':a.paused?'在记录页可恢复':
       a.packingCount||a.shieldedCount?'让路 '+a.packingCount+' 项 · 保护 '+a.shieldedCount+' 项':
       a.governorActive?'作业限速 '+a.governorRatePct+'%':a.authority==='Active'?'按场景判断是否让路':
       '不调整后台进程';
     const tone=!connected||warn>=3?'crit':s.locked?'':warn||a.pendingCount?'warn':a.authority==='Active'&&!a.paused?'ok':'';
-    $('#vitalHealth').dataset.hint=a.paused?'前往记录页查看暂停状态':'查看调度页与当前策略';
     setVital('#vitalHealth',status,detail,tone);
     const tempOk=packageReading(s,a.thermalStage).value!=='—';
     const percent=v=>ready&&finite(v)?num(v,0)+'%':'—';
     const temp=v=>ready&&finite(v)?num(v,0)+' °C':'—';
     const cpuHint=s.throttled?'已检测到热降频':finite(s.cpuPower)?'封装功耗 '+num(s.cpuPower,1)+' W':
       finite(s.pCore)&&finite(s.eCore)?'P '+percent(s.pCore)+' · E '+percent(s.eCore):tempOk?'CPU 封装温度':'温度暂不可用';
-    setVital('#vitalCpu',percent(s.cpu)+(tempOk?' · '+temp(s.cpuTemp):''),ready?cpuHint:'等待传感器',
-      s.throttled?'crit':tempOk&&s.cpuTemp>=90?'warn':'');
-    if(ready&&s.cpuPowerSource)$('#vitalCpu').title+='。功耗来源与采样口径　'+
-      cpuPowerNote(s.cpuPower,s.cpuPowerSource,s.cpuPowerStamp,s.cpuPowerWindowMs);
+    const power=ready&&s.cpuPowerSource?'。功耗来源与采样口径　'+
+      cpuPowerNote(s.cpuPower,s.cpuPowerSource,s.cpuPowerStamp,s.cpuPowerWindowMs):'';
+    setVital('#vitalCpu',percent(s.cpu),ready?cpuHint:'等待传感器',
+      s.throttled?'crit':tempOk&&s.cpuTemp>=90?'warn':'',ready&&tempOk?temp(s.cpuTemp):'',power+spark('#vitalCpu','cpu'));
     const hasFrames=s.foregroundFrames&&model.aether.currentFrames!==false&&s.frameCount>0&&finite(s.fps);
     const frameText=s.gpuThrottled?'已检测到热降频':hasFrames?'前台 '+num(s.fps,0)+' FPS':finite(s.mediaFps)?'播放 '+num(s.mediaFps,0)+' FPS':
       frameSourceLimited()?'帧采集受限':finite(s.gpuPower)?'功耗 '+num(s.gpuPower,1)+' W':'暂无提交帧';
-    setVital('#vitalGpu',percent(s.gpu)+(finite(s.gpuTemp)?' · '+temp(s.gpuTemp):''),ready?frameText:'等待传感器',
-      s.gpuThrottled?'crit':finite(s.gpuTemp)&&s.gpuTemp>=84?'warn':'');
+    setVital('#vitalGpu',percent(s.gpu),ready?frameText:'等待传感器',
+      s.gpuThrottled?'crit':finite(s.gpuTemp)&&s.gpuTemp>=84?'warn':'',ready&&finite(s.gpuTemp)?temp(s.gpuTemp):'',spark('#vitalGpu','gpu'));
     const room=finite(s.limit)&&s.limit>0&&finite(s.committed)&&s.committed>=0&&s.committed<=s.limit?s.limit-s.committed:null;
     const memTone=s.commit>=95||finite(s.available)&&s.available<1.5?'crit':
       s.commit>=90||finite(s.available)&&s.available<4?'warn':'';
-    setVital('#vitalMem',ready?roomText(s.available,'物理可用'):'—','可提交 '+(ready?roomText(room,'可提交'):'—'),memTone);
-    spark('#vitalCpu','cpu');spark('#vitalGpu','gpu');spark('#vitalMem','available');
+    setVital('#vitalMem',ready?roomText(s.available,'物理可用'):'—','可提交 '+(ready?roomText(room,'可提交'):'—'),memTone,'',spark('#vitalMem','available'));
     $('#vitalStrip').classList.toggle('stale',!connected);
   }
   function updateProBrain(){
@@ -151,8 +165,8 @@ const PulseResearch=(()=>{
     const meta=[['提交变化',vel],['P / E 频限',caps],['未停放',active===null?'—':active+' / '+count],
       ['优先级修复',a.healedCount],['反抢占',a.antiHijackCount],['裁剪',raw.trimmedCount??'—'],['待恢复',a.pendingCount]];
     const list=box.querySelector('.pro-kv');
-    const html=meta.map(([k,v])=>'<span>'+k+' <b>'+esc(v)+'</b></span>').join('');
-    if(list.innerHTML!==html)list.innerHTML=html;
+    if(!list.childElementCount)list.innerHTML=meta.map(([k])=>'<span>'+k+' <b></b></span>').join('');
+    meta.forEach(([,value],i)=>setText(list.children[i].lastElementChild,value));
   }
 
   // Compare summaries, never retain a copy of telemetry or persist a baseline to disk.
@@ -304,8 +318,9 @@ const PulseResearch=(()=>{
         const tone=i===j?'self':r===null?'missing':r<0?'negative':'positive';
         const idx=cells.push({i,j,pair,count,value:value(4),reason})-1;
         return '<button type="button" role="gridcell" tabindex="-1" class="corr-item" aria-selected="false" '+
-          'data-cell="'+idx+'" data-tone="'+tone+'" title="'+esc(hint)+'" aria-label="'+esc(hint)+'" '+
-          'style="--weight:'+(r===null?0:(.035+.18*Math.abs(r))).toFixed(3)+'"><span>'+value(2)+'</span>'+
+          'data-cell="'+idx+'" data-tone="'+tone+'" title="'+esc(hint)+'" aria-label="'+esc(value(2)+' n '+n+'，'+pair)+'" '+
+          'aria-description="'+esc((reason||'r = '+value(4))+'，'+count)+'" '+
+          'style="--weight:'+(r===null?0:(.035+.18*Math.abs(r))).toFixed(3)+'"><span>'+value(2)+'</span> '+
           '<small>n '+n+'</small></button>';
       }).join('')+'</div>').join('');
     const box=document.createElement('div');
@@ -493,11 +508,56 @@ const PulseResearch=(()=>{
   }
 
 
-  const eligible=id=>metricIds.some(row=>row.includes(id))&&hasOwn(labels,id)&&includeMetric(id);
+  const known=id=>metricIds.some(row=>row.includes(id))&&hasOwn(labels,id);
+  const eligible=id=>known(id)&&includeMetric(id);
   const listFor=items=>[...new Set(items.filter(eligible))].slice(0,6);
   const chosenLabel=id=>label(id)+(unit(id)?' · '+unit(id):'');
   const words=q=>q.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
+  function favoriteIndex(){
+    return StudioView.options.favoriteTracks.findIndex(set=>set.join()===pickerSelection.join());
+  }
+  function renderFavorites(){
+    const sets=StudioView.options.favoriteTracks,box=$('#savedTrackSets');
+    box.hidden=!sets.length;
+    box.innerHTML=sets.map((set,i)=>{
+      const full=set.map(label).join('、'),prefix=set.slice(0,2).map(label).join(' / ');
+      const text=prefix+(set.length>2?' 等 '+set.length+' 项':'');
+      return '<button type="button" data-favorite="'+i+'" title="'+esc(full)+'" aria-description="'+esc(full)+'">'+
+        '<b>'+(i+1)+'</b><span>'+esc(text)+'</span></button>';
+    }).join('');
+  }
+  function refreshFavorites(message){
+    if(!$('#customTracks').open)return;
+    const focused=$('#savedTrackSets').contains(document.activeElement);
+    renderFavorites();updatePickerState(message);
+    if(focused)$('#metricSearch').focus({preventScroll:true});
+  }
+  async function toggleFavorite(){
+    const button=$('#favoriteTracks'),remove=favoriteIndex()>=0,set=[...pickerSelection];
+    if(button.hasAttribute('aria-busy')||set.length<2)return;
+    button.setAttribute('aria-busy','true');
+    setText($('#customCount'),'正在保存收藏…');
+    // Only the installed list can tell whether another page has freed a slot.
+    const saved=await StudioView.persist({},remove?{removeFavorite:set}:{addFavorite:set});
+    button.removeAttribute('aria-busy');
+    if(!$('#customTracks').open||set.join()!==pickerSelection.join())return;
+    const count=StudioView.options.favoriteTracks.length;
+    updatePickerState(saved?(remove?'已取消收藏，曲线仍在':'已收藏 · '+count+' / 3'):
+      !remove&&count>=3?'已收藏 3 组。请先选中一组，取消收藏。':'收藏未写入，请核对已保存的组合');
+  }
+  function chooseFavorite(set){
+    if(!set)return;
+    // A temporarily missing drive must not silently change the saved set.
+    // Keep all of its IDs so the user can inspect or remove the favorite.
+    pickerSelection=[...set];
+    $('#metricSearch').value='';$('#onlyAvailable').checked=false;
+    updatePickerState();filterMetrics();
+  }
+  let pickerDisks=[];
+  const driveKey=n=>[diskPresent(n),diskName(n)].join('|');
   function renderPicker(){
+    pickerDisks=[null,driveKey(1),driveKey(2)];
+    renderFavorites();
     $('#customPresetRow').innerHTML=researchPresets.map(p=>
       '<button type="button" data-research-preset="'+p.id+'" title="'+esc(listFor(p.ids).map(label).join('、'))+'">'+esc(p.name)+'</button>').join('');
     const picker=$('#customMetricPicker');
@@ -529,8 +589,15 @@ const PulseResearch=(()=>{
   }
   function updatePickerState(message=''){
     const count=pickerSelection.length;
-    $('#customCount').textContent=message||count+' / 6'+(count<2?'，至少选 2 项':'');
-    $('#applyCustomTracks').disabled=count<2||count>6;
+    const favorite=favoriteIndex(),missing=pickerSelection.some(id=>!eligible(id));
+    $('#customCount').textContent=message||(missing?'设备映射已变化，请移除不可用项':count+' / 6'+(count<2?'，至少选 2 项':''));
+    $('#applyCustomTracks').disabled=missing||count<2||count>6;
+    const star=$('#favoriteTracks');
+    star.setAttribute('aria-pressed',String(favorite>=0));
+    star.disabled=favorite<0&&(count<2||missing);
+    star.title=favorite>=0?'取消收藏，保留当前所选曲线':'在本机收藏这组指标和顺序，最多 3 组';
+    setText(star.querySelector('span'),favorite>=0?'取消收藏':'收藏组合');
+    for(const b of $$('#savedTrackSets button'))b.setAttribute('aria-pressed',String(+b.dataset.favorite===favorite));
     $('#clearTracks').disabled=!count;
     $$('#customMetricPicker [data-pick-metric]').forEach(b=>{
       const on=pickerSelection.includes(b.dataset.pickMetric);
@@ -544,7 +611,7 @@ const PulseResearch=(()=>{
     const ctrl=(dir,id,label,disabled)=>'<button type="button" data-choice="'+dir+'" title="'+esc(label)+'" aria-label="'+
       esc(label)+'"'+(disabled?' aria-disabled="true" tabindex="-1"':'')+'>'+icon(dir,13)+'</button>';
     $('#chosenTracks').innerHTML=pickerSelection.map((id,i)=>{
-      const name=label(id);
+      const name=label(id)+(eligible(id)?'':'（不可用）');
       return '<div data-chosen="'+id+'"><span tabindex="-1" title="'+esc(chosenLabel(id))+'"><b>'+(i+1)+'</b> '+esc(name)+'</span>'+
         ctrl('left',id,'前移'+name,i===0)+ctrl('right',id,'后移'+name,i===count-1)+ctrl('cross',id,'移除'+name,false)+'</div>';
     }).join('')||'<span class="small">选择一个组合或下方的指标，圆点表示当前窗口有读数。</span>';
@@ -569,8 +636,8 @@ const PulseResearch=(()=>{
   function openCustomTracks(){
     const d=$('#customTracks');
     if(!model||d.open)return;
-    const last=listFor(StudioView.options.tracks);
-    pickerSelection=window.customMetricIds?listFor(window.customMetricIds):last.length>=2?last:listFor(keys()).slice(0,4);
+    const last=StudioView.options.tracks.filter(known);
+    pickerSelection=window.customMetricIds?window.customMetricIds.filter(known):last.length>=2?last:listFor(keys()).slice(0,4);
     $('#metricSearch').value='';$('#onlyAvailable').checked=false;
     $('#rememberTracks').checked=StudioView.options.restoreTracks;
     renderPicker();d.showModal();d.scrollTop=0;$('#customMetricPicker').scrollTop=0;
@@ -590,7 +657,7 @@ const PulseResearch=(()=>{
     if(tab!==0)go(0);else draw();
   }
   function vitalAction(kind){
-    if(kind==='health'){go(aetherOf().paused?3:2);return}
+    if(kind==='health'){StudioGuide.open('guideNow');return}
     if(kind==='memory')changeGroup(7,true);
     else{
       const gpu=['gpu','gpuTemp','fps','p99','mediaFps','mediaP99','gpuPower','vram','gpuMHz','nvDec','nvEnc'];
@@ -614,6 +681,21 @@ const PulseResearch=(()=>{
     focusChart();
   }
   function pickerClick(e){
+    if(e.target.closest('#favoriteTracks,#applyCustomTracks')){
+      const changed=pickerSelection.some(id=>{
+        const slot=/^disk([12])/.exec(id)?.[1];
+        return slot&&pickerDisks[slot]!==driveKey(+slot);
+      });
+      if(changed){
+        renderPicker();
+        updatePickerState('盘符已更新，请核对所选磁盘');
+        $('#chosenTracks').scrollIntoView({block:'nearest'});
+        return;
+      }
+    }
+    if(e.target.closest('#favoriteTracks')){toggleFavorite();return}
+    const favorite=e.target.closest('[data-favorite]');
+    if(favorite){chooseFavorite(StudioView.options.favoriteTracks[+favorite.dataset.favorite]);return}
     const pre=e.target.closest('[data-research-preset]');
     if(pre){
       const found=researchPresets.find(p=>p.id===pre.dataset.researchPreset);
@@ -635,6 +717,7 @@ const PulseResearch=(()=>{
     }
     if(e.target.id==='clearTracks'){pickerSelection=[];updatePickerState();$('#metricSearch').focus();return}
     if(e.target.id==='applyCustomTracks'){
+      if(pickerSelection.some(id=>!eligible(id)))return updatePickerState();
       const remember=$('#rememberTracks').checked;
       $('#customTracks').close();applyCustomList(pickerSelection,remember);focusChart();
     }else if(e.target.id==='resetCustomTracks'){
@@ -646,67 +729,93 @@ const PulseResearch=(()=>{
   }
 
   function commands(query){
-    const monitor=fn=>()=>{go(0);return fn()};
+    const monitor=fn=>()=>{if(tab!==0)go(0);return fn()};
+    const {recentCommands,favoriteTracks}=StudioView.options;
     const list=[
-      ['监看主页','实时趋势与决策','live monitor','waveform',()=>{go(0);window.scrollTo(0,0)}],
-      ['悬浮条工坊','布局、主题与预览','hud bar workshop','monitor',()=>go(1)],
-      ['简洁双栏','选择收起时的左右读数','悬浮条 状态栏 小条 两栏 胶囊 pill compact hud','monitor',()=>{
+      ['live','监看主页','实时趋势与决策','live monitor','waveform',()=>{go(0);window.scrollTo(0,0)}],
+      ['layout','悬浮条工坊','布局、主题与预览','hud bar workshop','monitor',()=>go(1)],
+      ['pill','简洁双栏','选择收起时的左右读数','悬浮条 状态栏 小条 两栏 胶囊 pill compact hud','monitor',()=>{
         go(1);
         if(tab!==1)return;
         $('#pillEditor').scrollIntoView({block:'center'});$('#pillLeft').focus({preventScroll:true});
       }],
-      ['温度与功耗','对照处理器与显卡的温度和功耗','cpu gpu 封装 RAPL PawnIO power','waveform',monitor(()=>{
+      ['thermal','温度与功耗','对照处理器与显卡的温度和功耗','cpu gpu 封装 RAPL PawnIO power','waveform',monitor(()=>{
         applyCustomList(researchPresets.find(p=>p.id==='thermal').ids);focusChart();
       })],
-      ['调度策略','预设、开关与规则','rules brain policy','sliders',()=>go(2)],
-      ['决策记录','卡顿回看与调度明细','audit log history','activity',()=>go(3)],
-      ['搜索调度明细','按场景、时段和关键词筛选','find audit 搜索记录','search',findRecords],
-      ['版本与更新','查看版本状态','update version','download',()=>go(4)],
-      ['回看 30 秒','选区分析，不改变调度','recent 刚才 卡顿','history',monitor(recentWindow)],
-      [StudioView.options.followScene?'停止跟随场景':'自动跟随场景','自动切换图表分组','auto follow','auto',
-        monitor(()=>StudioView.setFollow(!StudioView.options.followScene))],
-      [proMode?'收起专业研究视图':'展开专业研究视图','SPRT 与深度统计','pro research mode','inspect',()=>setProMode(!proMode)],
-      ['自选研究曲线','组合 2–6 条指标','custom tracks compare','sliders',openCustomTracks],
-      [paused?'回到实时采样':'定格当前读数','空格','pause freeze resume','pause',monitor(()=>{pause(!paused);focusChart()})],
-      ['回看上次游戏','帧率与余量峰值','lastgame replay','history',monitor(replayGame)],
-      ['按程序查看内存','私有提交与驻留快照','memory charge program','memory',monitor(openCharges)],
-      ['试算自定义规则','用最近 300 次采样回测','trial simulate rule','sliders',()=>{go(2);if(tab===2)openTrial(-1)}],
-      [document.documentElement.dataset.night==='true'?'切换为日间浅色':'切换为夜间深色','控制台外观','theme dark light night paper','theme',()=>$('#paper').click()],
-      ['跟随系统明暗','自动适配 Windows 外观','theme system auto','monitor',()=>StudioView.setAppearance('system')],
-      ['导出曲线图片 (PNG)','包含选区和统计','export png chart','download',monitor(saveChart)],
-      ['导出原始数据 (CSV)',proMode?'窗口内全部指标':'窗口内显示的指标','export csv data','table',monitor(exportCsv)],
-      ['查看键盘与鼠标操作','快捷键参考','shortcuts keys help','info',()=>$('#shortcuts').showModal()],
-      ['报告刚才卡了','撤回让路并暂停 30 分钟','stutter feedback lag','warning',async()=>{
+      ['policy','调度策略','预设、开关与规则','rules brain policy','sliders',()=>go(2)],
+      ['logs','决策记录','卡顿回看与调度明细','audit log history','activity',()=>go(3)],
+      ['filter','搜索调度明细','按场景、时段和关键词筛选','find audit 搜索记录','search',findRecords],
+      ['updates','版本与更新','查看版本状态','update version','download',()=>go(4)],
+      ['recent','回看 30 秒','选区分析，不改变调度','recent 刚才 卡顿','history',monitor(recentWindow)],
+      ['follow',StudioView.options.followScene?'停止跟随场景':'自动跟随场景','自动切换图表分组','auto follow','auto',
+        monitor(()=>{
+          // Closing the palette restores the old focus. A focused group or
+          // track intentionally blocks automatic changes while being edited.
+          $('#followScene').focus();
+          StudioView.setFollow(!StudioView.options.followScene);
+        })],
+      ['pro',proMode?'收起专业研究视图':'展开专业研究视图','SPRT 与深度统计','pro research mode','inspect',()=>setProMode(!proMode)],
+      ['custom','自选研究曲线','组合 2–6 条指标','custom tracks compare','sliders',openCustomTracks],
+      ['pause',paused?'回到实时采样':'定格当前读数','空格','pause freeze resume','pause',monitor(()=>{pause(!paused);focusChart()})],
+      ['game','回看上次游戏','帧率与余量峰值','lastgame replay','history',monitor(replayGame)],
+      ['samples','采样数据表','按时间或读数查找曲线中的采样','samples table 缺测 信号','table',monitor(openSamples)],
+      ['charges','按程序查看内存','私有提交与驻留快照','memory charge program','memory',monitor(openCharges)],
+      ['trial','试算自定义规则','用最近 300 次采样回测','trial simulate rule','sliders',()=>{go(2);if(tab===2)openTrial(-1)}],
+      ['theme',document.documentElement.dataset.night==='true'?'切换为日间浅色':'切换为夜间深色','控制台外观','theme dark light night paper','theme',()=>$('#paper').click()],
+      ['system','跟随系统明暗','自动适配 Windows 外观','theme system auto','monitor',()=>StudioView.setAppearance('system')],
+      ['png','导出曲线图片 (PNG)','包含选区和统计','export png chart','download',monitor(saveChart)],
+      ['csv','导出原始数据 (CSV)',proMode?'窗口内全部指标':'窗口内显示的指标','export csv data','table',monitor(exportCsv)],
+      ['guide','使用指南','快速上手','help guide 帮助 入门','help',()=>StudioGuide.open()],
+      ['explain','运行解读','查看当前读数和调度判断的依据','状态 健康 诊断','shield',()=>StudioGuide.open('guideNow')],
+      ['keys','查看键盘与鼠标操作','快捷键参考','shortcuts keys help','info',()=>StudioGuide.open('keyList')],
+      [null,'报告刚才卡了','撤回让路并暂停 30 分钟','stutter feedback lag','warning',async()=>{
         const ready=model.tick>0;
         const info=ready?'记录前 15 秒的可用读数，撤回让路并暂停 30 分钟。只想查看走势时，可选择“回看 30 秒”。':
           '尚无可回看的采样，仍可撤回让路并暂停 30 分钟。';
         if(await ask(info,'报告刚才卡了',ready?'报告并暂停':'撤回并暂停'))$('#report').click();
       }]
     ];
-    Object.keys(groups).forEach((name,i)=>list.push(['曲线组 · '+name,'监看页','group '+name,'waveform',monitor(()=>{changeGroup(i,true);focusChart()})]));
-    if(query)for(const id of metricIds.flat().filter(eligible)){
+    Object.keys(groups).forEach((name,i)=>list.push(['group:'+i,'曲线组 · '+name,'监看页','group '+name,'waveform',monitor(()=>{changeGroup(i,true);focusChart()})]));
+    favoriteTracks.forEach((set,i)=>{
+      const title='收藏组合 '+(i+1);
+      list.push([null,title,set.map(label).join('、'),'我的组合 favorite '+set.join(' '),'star',()=>{
+        openCustomTracks();chooseFavorite(set);
+      }]);
+    });
+    for(const id of metricIds.flat().filter(eligible)){
+      if(!query&&!recentCommands.includes('metric:'+id))continue;
       const caption=label(id);
-      list.push([caption,'在自选曲线中查找',id+' '+unit(id)+' '+labels[id],'search',()=>{
+      list.push(['metric:'+id,caption,'在自选曲线中查找',id+' '+unit(id)+' '+labels[id],'search',()=>{
         openCustomTracks();$('#metricSearch').value=id;filterMetrics();$('#metricSearch').select();
       }]);
     }
-    return list;
+    // Resolve a stored ID against today's available commands. A search always
+    // keeps its match ranking, independent of the empty-query shortcut order.
+    if(!query&&recentCommands.length){
+      const order=id=>{const i=recentCommands.indexOf(id);return i<0?recentCommands.length:i};
+      list.sort((a,b)=>order(a[0])-order(b[0]));
+    }
+    return list.map(([id,title,sub,alias,name,run])=>({id,title,sub,alias,name,run}));
   }
   function renderCmdList(){
     const q=$('#cmdInput').value.trim().toLocaleLowerCase(),terms=words(q),box=$('#cmdList');
-    const rank=([title,sub,alias])=>{
+    const rank=({title,sub,alias})=>{
       const name=title.toLocaleLowerCase(),all=(title+' '+sub+' '+alias).toLocaleLowerCase();
       if(!terms.every(t=>all.includes(t)))return -1;
       return !q?0:name===q?4:name.startsWith(q)?3:name.includes(q)?2:1;
     };
     cmdFiltered=commands(q).map(item=>({item,n:rank(item)})).filter(x=>x.n>=0).sort((a,b)=>b.n-a.n).map(x=>x.item);
     cmdActive=0;box.scrollTop=0;
+    const {recentCommands}=StudioView.options;
+    $('#clearRecent').hidden=!!q||!recentCommands.length;
     setText($('#cmdCount'),cmdFiltered.length+' 项');
     $('#cmdInput').removeAttribute('aria-activedescendant');
     if(!cmdFiltered.length){box.innerHTML='<div class="cmd-empty">没有匹配项，试试“内存”或“P99”。</div>';return}
-    box.innerHTML=cmdFiltered.map(([title,sub,alias,name],i)=>
-      '<button type="button" id="cmdOption'+i+'" class="cmd-item" tabindex="-1" role="option" data-cmd-idx="'+i+'" aria-selected="'+(i===0)+'">'+
-      '<span>'+icon(name,16)+esc(title)+'</span><small>'+esc(sub)+'</small></button>').join('');
+    box.innerHTML=cmdFiltered.map(({id,title,sub,name},i)=>{
+      const recent=!q&&recentCommands.includes(id);
+      return '<button type="button" id="cmdOption'+i+'" class="cmd-item" tabindex="-1" role="option" data-cmd-idx="'+i+'" aria-selected="'+(i===0)+'">'+
+        '<span>'+icon(name,16)+esc(title)+'</span><small>'+esc(recent?'最近使用 · '+sub:sub)+'</small></button>';
+    }).join('');
     $('#cmdInput').setAttribute('aria-activedescendant','cmdOption0');
   }
   function openPalette(){
@@ -714,6 +823,7 @@ const PulseResearch=(()=>{
     if(d.open){d.close();return}
     if(!model||saving||$('dialog[open]'))return;
     $('#cmdInput').value='';renderCmdList();
+    if(document.activeElement===document.body)$('#cmdTrigger').focus({preventScroll:true});
     d.showModal();$('#cmdInput').focus();$('#cmdList').scrollTop=0;
   }
   function moveCmd(next,scroll=true){
@@ -729,7 +839,15 @@ const PulseResearch=(()=>{
     const item=cmdFiltered[idx];
     if(!item)return;
     $('#commandPalette').close();
-    try{await item[4]()}catch(err){toast(err.message)}
+    try{
+      const result=item.run();
+      // Only remember fixed presentation IDs. Feedback, raw queries and
+      // mutable favorite positions never become a one-key default action.
+      // A repeated local selection may follow a different command or a clear
+      // in another window. Let the controller compare the latest list.
+      if(item.id)StudioView.persist({},{rememberCommand:item.id});
+      await result;
+    }catch(err){toast(err.message)}
   }
   function initDialogLightDismiss(){
     if('closedBy' in HTMLDialogElement.prototype)return;
@@ -749,6 +867,18 @@ const PulseResearch=(()=>{
       wired=true;initDialogLightDismiss();
       $('#proToggle').onclick=()=>setProMode(!proMode);
       $('#cmdTrigger').onclick=openPalette;
+      $('#clearRecent').onclick=async()=>{
+        const button=$('#clearRecent');
+        if(button.hasAttribute('aria-busy'))return;
+        button.setAttribute('aria-busy','true');
+        $('#cmdInput').focus();
+        setText($('#cmdCount'),'正在清空…');
+        const saved=await StudioView.persist({},{recentCommands:[]});
+        button.removeAttribute('aria-busy');
+        if(!$('#commandPalette').open||$('#cmdInput').value)return;
+        renderCmdList();
+        setText($('#cmdCount'),saved?'已清空最近命令':'清空失败，已保留记录');
+      };
       $('#exportCsv').onclick=exportCsv;
       $('#customTracksBtn').onclick=openCustomTracks;
       $('#vitalStrip').onclick=e=>{
@@ -787,13 +917,13 @@ const PulseResearch=(()=>{
         e.preventDefault();changeOrder(row.dataset.chosen,e.key==='ArrowLeft'?'left':'right');
       };
       document.addEventListener('keydown',e=>{
-        if((e.ctrlKey||e.metaKey)&&!e.altKey&&e.key.toLowerCase()==='k'&&!e.isComposing){
+        if(!e.defaultPrevented&&(e.ctrlKey||e.metaKey)&&!e.altKey&&e.key.toLowerCase()==='k'&&!e.isComposing&&e.keyCode!==229){
           e.preventDefault();if(!e.repeat)openPalette();
         }
       });
     }
     applyProUI();syncCustomButton();
   }
-  return {init,updateVitals,updateProBrain,appendIntervalStats,syncCustomButton,exportCsv,downloadTable};
+  return {init,updateVitals,updateProBrain,appendIntervalStats,syncCustomButton,exportCsv,downloadTable,sampleSource,refreshFavorites};
 })();
 window.PulseResearch=PulseResearch;

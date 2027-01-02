@@ -321,15 +321,18 @@ internal sealed unsafe class LiteRenderer : WidgetPainter
     {
         if (w<=0 || h<=0) return;
         x*=scale; y*=scale; w*=scale; h*=scale;
-        float r=MathF.Min(radius*scale,MathF.Min(w,h)*.5f);
+        float r=MathF.Max(0,MathF.Min(radius*scale,MathF.Min(w,h)*.5f));
         int l=Math.Max(clipL,(int)MathF.Floor(x)), end=Math.Min(clipR,(int)MathF.Ceiling(x+w));
         int top=Math.Max(0,(int)MathF.Floor(y)), bottom=Math.Min(height,(int)MathF.Ceiling(y+h));
+        // Every fully covered column between the two corner arcs has the
+        // same coverage on a scanline. Keep both antialiased edges per pixel.
+        int first=Math.Max(l,(int)MathF.Ceiling(x+r)), stop=Math.Min(end,(int)MathF.Floor(x+w-r));
         for (int j=top;j<bottom;j++)
         {
             uint* row=target.Pixels+j*width;
             float b=MathF.Max(0,MathF.Min(1,MathF.Min(j+1-y,y+h-j)));
             float py=MathF.Max(0,r-MathF.Min(j+.5f-y,y+h-j-.5f));
-            for (int i=l;i<end;i++)
+            for (int i=l,next;i<end;i=next)
             {
                 float f=b*MathF.Max(0,MathF.Min(1,MathF.Min(i+1-x,x+w-i)));
                 if (r>0 && py>0)
@@ -337,7 +340,12 @@ internal sealed unsafe class LiteRenderer : WidgetPainter
                     float px=MathF.Max(0,r-MathF.Min(i+.5f-x,x+w-i-.5f));
                     f=MathF.Min(f,r+.5f-MathF.Sqrt(px*px+py*py));
                 }
-                if (f>0) row[i]=Over(row[i],c,(int)(255*a*f+.5f));
+                next=i==first && stop>i ? stop : i+1;
+                if (f>0)
+                {
+                    int alpha=(int)(255*a*f+.5f);
+                    for (int k=i;k<next;k++) row[k]=Over(row[k],c,alpha);
+                }
             }
         }
     }

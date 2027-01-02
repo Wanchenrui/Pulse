@@ -15,10 +15,21 @@ namespace Pulse;
 static partial class Studio
 {
     static string Token() => Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
-    static string key = "", launch = "", origin = "", host = "", page = "";
+    static string key = "", launch = "", origin = "", host = "";
     static long expires;
-    static int streamId;
-    static volatile bool done, dormant;
+    static volatile bool done;
+    // One connection per document. Reconnecting or changing the time scale
+    // replaces that document's reader only. Reserve HTTP/1.1 connections
+    // for settings, reload and detach even when several windows are open.
+    const int MaxStreams = 4;
+    sealed class PageStream(string id, long opened)
+    {
+        public readonly string Id = id;
+        public readonly long Opened = opened;
+        public long Visibility = opened;
+        public volatile bool Dormant, Retired;
+    }
+    static readonly Dictionary<string, PageStream> pages = new(StringComparer.Ordinal);
     static StreamWriter outbound;
     static StreamReader inbound;
     static readonly object send = new();
@@ -169,7 +180,7 @@ static partial class Studio
             string line = Encoding.UTF8.GetString(body);
             if (line.Contains('\n') || line.Contains('\r') || line.Contains('\0')) break;
             string answer = null;
-            int generation = 0;
+            PageStream channel = null;
             long cursor = 0, record = 0;
             string scale = null;
             lock (send)
@@ -187,35 +198,63 @@ static partial class Studio
                     if (streaming)
                     {
                         string[] p = line.Split(' ');
-                        if (p.Length != 5 || p[0] != "stream" || p[1] is not ("fast" or "slow")
+                        if (p.Length != 6 || p[0] != "stream" || p[1] is not ("fast" or "slow")
                             || !long.TryParse(p[2], out cursor) || cursor < 0 || !long.TryParse(p[3], out record)
-                            || p[4].Length is < 8 or > 48 || !p[4].All(char.IsAsciiLetterOrDigit)) break;
+                            || p[4].Length is < 8 or > 48 || !p[4].All(char.IsAsciiLetterOrDigit)
+                            || !long.TryParse(p[5], out long opened) || opened <= 0) break;
                         scale = p[1];
-                        page = p[4];
-                        dormant = false;
-                        generation = Interlocked.Increment(ref streamId);
+                        if (pages.TryGetValue(p[4], out var prior))
+                        {
+                            if (prior.Opened >= opened) break;
+                            prior.Retired = true;
+                        }
+                        if (prior != null || pages.Count < MaxStreams)
+                        {
+                            pages[p[4]] = channel = new PageStream(p[4], opened);
+                            if (prior != null && prior.Visibility > opened)
+                            {
+                                channel.Visibility = prior.Visibility;
+                                channel.Dormant = prior.Dormant;
+                            }
+                        }
                     }
                     else if (line == "close") { done = true; answer = "{}"; }
                     else if (line.StartsWith("detach ", StringComparison.Ordinal))
                     {
-                        if (line.AsSpan(7).SequenceEqual(page))
+                        if (pages.Remove(line[7..], out var detached))
                         {
-                            Interlocked.Increment(ref streamId);
-                            page = "";
-                            KeepAlive(3000); // Reload may resume with the per-tab key.
+                            detached.Retired = true;
+                            if (pages.Count == 0) KeepAlive(3000); // Allow reload.
                         }
                         answer = "{}";
                     }
-                    else if (line is "hide" or "wake") { dormant = line == "hide"; answer = "{}"; }
+                    else if (line.StartsWith("hide ", StringComparison.Ordinal) || line.StartsWith("wake ", StringComparison.Ordinal))
+                    {
+                        // Visibility changes can arrive out of order on different
+                        // HTTP connections. Never let an old hide undo a wake.
+                        string[] p = line.Split(' ');
+                        if (p.Length != 3 || !long.TryParse(p[2], out long revision)) break;
+                        if (pages.TryGetValue(p[1], out var target) && revision > target.Visibility)
+                        {
+                            target.Visibility = revision;
+                            target.Dormant = line[0] == 'h';
+                        }
+                        answer = "{}";
+                    }
                 }
                 // A late visibility event after detach must not extend the reload grace period.
-                if (!line.StartsWith("detach ", StringComparison.Ordinal) && (page.Length > 0 || line is "init" || launch.Length > 0))
+                if (!line.StartsWith("detach ", StringComparison.Ordinal) && (pages.Count > 0 || line is "init" || launch.Length > 0))
                     KeepAlive();
             }
             if (streaming)
             {
+                if (channel == null)
+                {
+                    await Respond(stream, 429, "text/plain", [], false);
+                    return;
+                }
                 bool gzip = h.GetValueOrDefault("Accept-Encoding", "").Contains("gzip", StringComparison.OrdinalIgnoreCase);
-                await StreamAsync(stream, generation, scale, cursor, record, gzip);
+                await StreamAsync(stream, channel, scale, cursor, record, gzip);
                 return;
             }
             if (answer == null)
@@ -233,7 +272,7 @@ static partial class Studio
 
     // The session key never enters the URL, the SSE data or diagnostic logs.
     // Tick payloads include only changed fields, new rows and event revisions.
-    static async Task StreamAsync(NetworkStream stream, int generation, string scale, long cursor, long record, bool gzip)
+    static async Task StreamAsync(NetworkStream stream, PageStream channel, string scale, long cursor, long record, bool gzip)
     {
         try
         {
@@ -245,11 +284,11 @@ static partial class Studio
             using var compressed = gzip ? new GZipStream(wire, CompressionLevel.Fastest, true) : null;
             using var delta = new Changes();
             Stream data = compressed ?? (Stream)wire;
-            while (!done && Volatile.Read(ref streamId) == generation)
+            while (!done && !channel.Retired)
             {
                 long next = Environment.TickCount64 + 1000;
                 wire.SetLength(0);
-                if (dormant) data.Write(": idle\n\n"u8);
+                if (channel.Dormant) data.Write(": idle\n\n"u8);
                 else
                 {
                     string nextSample = AskParent($"tail {scale} {cursor} {record}");
@@ -267,7 +306,7 @@ static partial class Studio
                 }
                 lock (send)
                 {
-                    if (Volatile.Read(ref streamId) != generation) break;
+                    if (channel.Retired) break;
                     KeepAlive();
                 }
                 await Task.Delay((int)Math.Clamp(next - Environment.TickCount64, 100, 1000));
@@ -276,7 +315,9 @@ static partial class Studio
         finally
         {
             lock (send)
-                if (!done && Volatile.Read(ref streamId) == generation) KeepAlive(3000);
+            {
+                if (!channel.Retired && pages.Remove(channel.Id) && !done && pages.Count == 0) KeepAlive(3000);
+            }
         }
     }
 

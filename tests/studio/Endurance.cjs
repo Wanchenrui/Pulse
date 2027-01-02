@@ -33,6 +33,9 @@ module.exports=async function endurance({p,stage,failures}){
   const press=k=>p.keyboard.press(k),click=s=>p.click(s),tab=n=>click('nav [data-tab="'+n+'"]');
   async function cycle(n){
     await p.setViewportSize({width:1440,height:940});
+    await click('#vitalHealth');await click('#guideRefresh');await press('Escape');
+    await click('#measureKeys');await press('Escape');
+    await click('#showSamples');await click('#sampleTable [data-sort="0"]');await press('Escape');
     await click('#proToggle');await click('#recentWindow');
     await p.locator('.pair-open').first().waitFor();
     await click('.corr-item[data-cell="1"]');await click('.pair-open');
@@ -49,6 +52,8 @@ module.exports=async function endurance({p,stage,failures}){
     if(!await p.locator('#savedPreview').isVisible())await click('#compareLayout');
     await click('#slotUndo');assert(!await p.evaluate(()=>dirty));
     await tab(2);await click('[data-policy-preset="esports"]');await click('#undoPreset');
+    await click('#tryRules');await p.locator('#trial[aria-busy="false"] #trialChart').waitFor();
+    await click('#trialSamples summary');await p.locator('#trialTable tbody tr').first().waitFor();await press('Escape');
     await tab(3);await p.locator('#log summary').first().waitFor();
     await click('#jumpLog');await p.fill('#search','模拟');await p.fill('#search','');
     await tab(0);
@@ -60,6 +65,8 @@ module.exports=async function endurance({p,stage,failures}){
     await p.mouse.move(3,3);
     await p.evaluate(()=>scrollTo(0,0));
     await delay(1000);
+    assert(await p.evaluate(()=>!$('#guideFacts dt,#sampleTable tbody tr,#trialTable tbody tr')),
+      'closed guides and tables retained their rows');
   }
   try{
     await cycle(-1);await capture(0);

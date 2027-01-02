@@ -44,7 +44,7 @@ static unsafe partial class Shell
         }
         using var cpu = new BitmapPainter(0);
         using var lite = new LiteRenderer(0);
-        foreach(float scale in new[]{1f,1.25f,1.5f,2f})
+        foreach(float scale in new[]{1f,1.25f,1.5f,1.75f,2f})
         {
             void Save(string label, BarFrame f)
             {
@@ -137,6 +137,6 @@ static unsafe partial class Shell
                 SampleBar(fields, "ram-" + kind, 480, ram);
             }
         }
-        Console.WriteLine("PASS width allocation and full-scale readings, four DPI levels, CPU and Lite exports");
+        Console.WriteLine("PASS width allocation and full-scale readings, five DPI levels, CPU and Lite exports");
     }
 }

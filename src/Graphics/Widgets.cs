@@ -7,6 +7,20 @@ internal abstract partial class WidgetPainter
     private uint Alert(int level) => level >= 3 ? critical :
         level >= 1 ? (isLight ? 0x964400u : 0xFFCD62u) : accent;
 
+    // A one-pixel Line straddles two rows at an integral coordinate.
+    // Snap both ends and fill a physical pixel instead, on every renderer.
+    private float SnapPixel(float dip) => MathF.Round(dip * scale) / scale;
+    private void HorizontalRule(float x, float y, float w, uint color, float alpha = 1)
+    {
+        float left = SnapPixel(x);
+        Box(left, SnapPixel(y), SnapPixel(x + w) - left, 1 / scale, color, alpha);
+    }
+    private void VerticalRule(float x, float y, float h, uint color, float alpha = 1)
+    {
+        float top = SnapPixel(y);
+        Box(SnapPixel(x), top, 1 / scale, SnapPixel(y + h) - top, color, alpha);
+    }
+
     private static bool Han(string text)
     {
         foreach (char c in text) if (c >= '\u2e80' && c <= '\u9fff') return true;
@@ -168,6 +182,7 @@ internal abstract partial class WidgetPainter
         else
         {
             float room = (w - 66) / 2;
+            VerticalRule(38 + room, y - 6, 12, secondary, .24f);
             CapsuleReading(1, f.PillLeft, 33, y, room, accent);
             CapsuleReading(4, f.PillRight, 43 + room, y, room, rail);
         }
@@ -200,11 +215,7 @@ internal abstract partial class WidgetPainter
         float left = x + (index == 0 ? MathF.Min(w * .13f, 12) : pad);
         float right = x + w - (index == n - 1 ? MathF.Min(w * .12f, 12) : pad);
         float room = MathF.Max(1, right - left);
-        if (index > 0)
-        {
-            float pixel = 1 / scale;
-            Box(x, 7, pixel, 34, secondary, .25f);
-        }
+        if (index > 0) VerticalRule(x, 7, 34, secondary, .25f);
         if (s.Hover || s.Selected || level > 0)
             Box(x + 2, 2, w - 4, 44, tone, s.Selected ? .14f : .095f, 5);
         if (s.Selected)

@@ -17,7 +17,7 @@ static unsafe partial class Shell
         {
             using WidgetPainter painter=cpu?new BitmapPainter(0):new Renderer(0);
             VerifyPillPainter(painter);
-            foreach (var scale in new[]{1f,1.25f,1.5f,2f})
+            foreach (var scale in new[]{1f,1.25f,1.5f,1.75f,2f})
             foreach (var key in ThemeManifest.Ids)
             {
                 var f=new BarFrame { Theme=key, Width=196, Height=26, HorizonMode=1,
@@ -108,11 +108,20 @@ static unsafe partial class Shell
                 }
                 d.Tab=HudBlade.Metric; d.CanInspect=d.Held=true; d.Cursor=41;
                 Write("metric");
+                d.Cursor=0; Write("oldest");
                 d.Tab=HudBlade.Pacing;
+                d.Cursor=41;
                 Write("frame");
                 d.Cursor=14;
                 Write("gap");
-                d.ResetInspection(); d.Tab=HudBlade.Brain;
+                d.Cursor=59; d.P99History[59]=float.NaN;
+                Write("partial");
+                d.Hover=HudBlade.Resume;
+                Write("resume");
+                d.Hover=-1;
+                d.ResetInspection(); d.FramesUnavailable=true; d.Source="前台帧采集受限";
+                Write("no-frames");
+                d.Tab=HudBlade.Brain;
                 Write("scheduler");
                 d.AlertLevel=3; d.Warning="内存告急"; d.WarningDetail="可提交 450 MiB，请先保存工作";
                 d.CanProtect=false; d.FeedbackKey="Ctrl+Alt+Shift+B";
@@ -123,7 +132,7 @@ static unsafe partial class Shell
         }
         using (var lite = new LiteRenderer(0)) VerifyPillPainter(lite);
         Console.WriteLine($"appearance pairs={pairs} worst mean={maxMean:F3}/255 worst fraction over 32={maxLarge:F6}");
-        Check(pairs==144,"twelve views, four DPI settings and three themes match across both vector surfaces");
+        Check(pairs==240,"sixteen views, five DPI settings and three themes match across both vector surfaces");
         ReadoutPictures();
         return 0;
     }

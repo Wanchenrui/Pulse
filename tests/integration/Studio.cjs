@@ -73,7 +73,7 @@ assert(dir&&fs.existsSync(dir),'Pass a temporary test directory');
     await p.evaluate(()=>installUpdate());
     ok(!await p.locator('#confirm').isVisible(),'disabled install cannot show a confirmation');
     fs.writeFileSync(path.join(dir,'test-data','first-sample'),'ready');
-    await p.waitForFunction(()=>model.tick>0&&versionInfo?.canInstall===true&&!versionPending);
+    await p.waitForFunction(()=>model.tick>=1501&&versionInfo?.canInstall===true&&!versionPending);
     ok(!await p.locator('#installUpdate').isDisabled(),'first sample enables installation without reopening the page');
     ok(await p.evaluate(()=>{
       const current=versionInfo,{canInstall,...legacy}=current;
@@ -222,8 +222,10 @@ assert(dir&&fs.existsSync(dir),'Pass a temporary test directory');
       }finally{model.events=es;eventList()}
     }),'identical successive hardware messages fold without losing replay links');
     await p.click('#paper');
+    await p.waitForFunction(()=>document.documentElement.dataset.night==='true');
     ok(await p.evaluate(()=>document.documentElement.dataset.night==='true'&&!dirty),'surround can change independently of HUD drafts');
     await shot('night');await p.click('#paper');
+    await p.evaluate(()=>appearanceTransition?.finished);
     await p.evaluate(()=>{
       const src=model.sample;
       const restore={severity:src.severity,warning:src.warning,detail:src.detail};
@@ -292,8 +294,15 @@ assert(dir&&fs.existsSync(dir),'Pass a temporary test directory');
     ok(await p.evaluate(()=>['前台帧已失效','帧事件迟到','帧记录不全','正在加载'].every((text,i)=>
       interpretMask(1<<(22+i)).includes(text)&&!interpretMask(0).includes(text))),
       'the four frame context marks are independently readable without claiming a cause');
-    const y=(await chart.boundingBox()).y;
+    // Use the same top-of-document view as the later pastroom screenshot.
+    // The preceding alert intentionally scrolls to reveal the linked chart.
+    await p.evaluate(()=>scrollTo(0,0));
+    const position=()=>p.evaluate(()=>({y:$('#chart').getBoundingClientRect().top,scroll:scrollY}));
+    const {y,scroll}=await position();
     await p.click('#extrema [data-jump="2"]');
+    const frozenAt=await position();
+    ok(Math.abs(y-frozenAt.y)<1&&Math.abs(scroll-frozenAt.scroll)<1,
+      'freezing a visible peak neither moves the chart nor scrolls the document');
     ok(await p.evaluate(()=>paused&&series.available[pin]===Math.min(...series.available.filter(finite))),'free capacity targets minimum, not peak');
     ok(await p.evaluate(()=>series.room.length===series.time.length&&roomMarks().last.includes('450 MiB')&&
        document.querySelector('#detail').textContent.includes('450 MiB')&&
@@ -336,7 +345,7 @@ assert(dir&&fs.existsSync(dir),'Pass a temporary test directory');
     }finally{series.cpuTemp[anchor]=keep}}),'comparison never treats missing points as zero');
     await p.click('[data-group="0"]');
     const bounds=await chart.boundingBox();
-    ok(Math.abs(y-bounds.y)<1,'no vertical chart jump on freeze at desktop width');
+    ok(Math.abs(y-bounds.y)<1,'no vertical chart jump on freeze at desktop width ('+y+' → '+bounds.y+')');
     await p.mouse.move(bounds.x+20,bounds.y+28);await p.mouse.down();
     await p.mouse.move(bounds.x+bounds.width*.62,bounds.y+32,{steps:10});await p.mouse.up();
     ok(await p.evaluate(()=>paused&&Math.abs(pin-selectedAt(geometry.w*.62))<=1),'drag scrubs the pinned sequence at the original time scale');
@@ -348,6 +357,7 @@ assert(dir&&fs.existsSync(dir),'Pass a temporary test directory');
     ok(await p.evaluate(()=>!paused&&anchor===null&&series===model.series),'Escape releases both cursors and restores the live ring');
     await p.mouse.move(1,1);
     await p.click('#measureKeys');await p.waitForSelector('#shortcuts[open]');
+    if(await p.locator('[data-guide="keyList"]').count())await p.click('[data-guide="keyList"]');
     ok((await p.innerText('#shortcuts')).includes('Shift'),'panning and keyboard reference available without leaving live view');
     await p.keyboard.press('Escape');
     await p.click('#byProgram');await p.waitForSelector('#charge[open] tbody td');
@@ -1013,8 +1023,26 @@ assert(dir&&fs.existsSync(dir),'Pass a temporary test directory');
       const c=await api('config');c.horizon.pinned=!c.horizon.pinned;await api('save '+JSON.stringify(c));
     });
     await p.waitForSelector('#conflict:visible');
+    ok(await p.evaluate(()=>$('#layoutStatus').innerText.includes('待同步')&&$('#compareLayout').textContent.includes('原设置')&&
+      !$('#useProfile').innerText.includes('正在使用')),'another window’s edits cannot be described as this window’s applied layout');
+    await clickTab(0);await p.click('#vitalHealth');
+    ok(await p.evaluate(()=>$('#guideFacts').innerText.includes('配置待同步')&&!$('#guideFacts').innerText.includes('已应用「')&&
+      !$('#guideFacts').innerText.includes('自动温控已关')&&$('#profileName').textContent.includes('待同步')),
+      'an outdated draft cannot claim the applied policy or thermal switch in an explanation');
+    await p.keyboard.press('Escape');await clickTab(1);
     await p.click('#merge');await p.waitForSelector('#conflict',{state:'hidden'});await save();
     ok(config().profiles[0].name==='草稿布局'&&config().horizon.pinned===true,'three-way merge preserves a separate tray edit');
+    await p.fill('[data-path="profiles.0.name"]','本地未应用');
+    await p.evaluate(async()=>{
+      const c=await api('config');c.profiles[0].name='另一窗口';await api('save '+JSON.stringify(c));
+    });
+    await p.waitForSelector('#conflict:visible');
+    await p.click('#reload');await confirm(false);await p.waitForSelector('#confirm',{state:'hidden'});
+    ok(await p.evaluate(()=>dirty&&config.profiles[0].name==='本地未应用'&&!$('#conflict').hidden),
+      'cancelling a reload leaves the local edit and the conflict visible');
+    await p.click('#reload');await confirm(true);await p.waitForSelector('#conflict',{state:'hidden'});
+    ok(await p.evaluate(()=>!dirty&&config.profiles[0].name==='另一窗口'&&saved.profiles[0].name==='另一窗口'&&
+      !$('#layoutStatus').textContent.includes('待同步')),'confirmed reload discards only the local draft and displays current settings');
   }
   if(fixture){
     fs.writeFileSync(path.join(dir,'test-data','open-updates'),'tray');

@@ -7,6 +7,7 @@
 | 想验证的范围 | 执行下面哪一段 |
 | --- | --- |
 | 日夜界面、研究工具、缺测、交互和增量传输 | 合成数据。可在没有本机传感器时运行 |
+| 视口宽度、原生页面缩放、键盘与可访问性 | 合成数据专项检查。三个开关各用一次独立会话 |
 | 真实程序中的页面、关页退出和实机数据接入 | 候选版。指定单独编译的 NativeAOT 程序 |
 | 采样线程、长时间运行和诊断记录 | 离屏长测。先为这台电脑留出约 31 分钟 |
 | 演示程序的独立会话和跨端口偏好 | 见[模拟体验版](../studio/Demo.md) |
@@ -19,6 +20,20 @@
 ```
 
 脚本用 .NET 8 构建 [StudioFixture](../studio/README.md)，在独立目录启动本地控制台。离线还原可加 `-OfflineFeed` 指向已有的包目录。Edge 使用临时浏览器上下文。除了 [Studio.cjs](Studio.cjs) 的采样、历史、回放、曲线、草稿和更新模拟，还执行[日常操作和研究视图](StudioExperience.cjs)、[散点图和配对导出](StudioPairs.cjs)以及[可读性抽查](Legibility.cjs)。覆盖键盘、窄屏、断采、来源切换、暂停与恢复。对比度检查只代表取样到的颜色组合。
+
+### 合成数据专项检查
+
+```powershell
+.\tests\integration\VerifyStudio.ps1 -Fixture -VisualMatrix
+.\tests\integration\VerifyStudio.ps1 -Fixture -BrowserZoom
+.\tests\integration\VerifyStudio.ps1 -Fixture -Accessibility
+```
+
+- [视口矩阵](StudioMatrix.cjs) 在 1.25 倍设备像素比下分别记录明暗两色。宽度为 320、360、390、540、720、768、980、1024、1250 和 1440 个 CSS 像素。另在 320、390、540、720 四档将曲线控件的字号放大 50%，通过 Edge 模拟触屏，依次轻点状态带、上一步、下一步、下一处和恢复。输出 24 张 PNG 和 `matrix.json`。这项测试只改变相关控件字号，不改 Windows 字体设置。
+- [页面缩放](StudioZoom.cjs) 在临时的无头 Edge 配置里通过一个不申请网站权限的测试扩展调用标签页缩放，依次验证 100%、125%、150%、200%、250%、300%、400%。核对真实视口变化、截图物理尺寸、五页宽度、命令、自选曲线、表格和草稿操作。输出 14 张 PNG 和 `zoom.json`。此测试要求 Edge 允许从本地加载该测试扩展，不会安装到个人配置。
+- [键盘与可访问性](StudioAccessibility.cjs) 还需 Node.js 能加载 `@axe-core/playwright`。在明暗桌面和模拟触屏上检查 5 页及 13 个对话框、Tab 与 Shift+Tab 焦点、按钮名称、指南和浏览器可访问性树。另将系统强制颜色与手动主题交叉组合，检查透明图表背板、字标和已选控件的焦点轮廓。详见 `accessibility.json`。自动检查中标为待人工复核的配色需要单独取样，自动化结果也无法代替真实读屏器和触摸设备。
+
+常规合成回归还会核对[采样与试算表](StudioSamples.cjs)、[记录与草稿](StudioDaily.cjs)、[悬浮条预览](StudioWorkshop.cjs)、[快捷键与偏好](StudioShortcuts.cjs)、[多窗口连接](StudioWindows.cjs)和[重复刷新、预警与明暗切换](StudioStability.cjs)。多窗口用例会临时把测试目录中的偏好文件设为只读并恢复。运行脚本应使用新的测试目录，避免在用户数据上执行。
 
 ## 候选版
 

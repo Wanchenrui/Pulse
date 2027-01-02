@@ -33,6 +33,7 @@ const policyValue=(c,k)=>k==='dryRun'?(c[k]?'只记录':'可调整'):c[k]?'开':
 // Entries belong to this draft. Save, discard and merge create a new object.
 // A later manual edit to a switch wins over any pending preset undo.
 const policyUndo=new WeakMap();
+const removedRule=new WeakMap();
 function keepPolicyEdit(k){
   const stack=policyUndo.get(config.brain);
   if(!stack)return;
@@ -99,7 +100,7 @@ function syncPolicyTools(){
   }
   const compare=$('#policyCompare');
   if(compare.hidden)return;
-  const cols=[['已应用',saved.brain],['编辑中',c],...policyPresets.map(p=>[p.short,p.cfg,p.id])];
+  const cols=[[settingsStale()?'原设置':'已应用',saved.brain],['编辑中',c],...policyPresets.map(p=>[p.short,p.cfg,p.id])];
   const col=id=>id&&id!==$('#policyTarget').value?' class="other-preset"':'';
   compare.querySelector('table').innerHTML='<caption class="sr-only">预设与编辑中选项的区别</caption><thead><tr><th scope="col">设置项</th>'+
     cols.map(([name,,id])=>'<th scope="col"'+col(id)+'>'+esc(name)+'</th>').join('')+'</tr></thead><tbody>'+
@@ -107,43 +108,104 @@ function syncPolicyTools(){
       cols.map(([,source,id])=>'<td'+col(id)+'>'+(source[k]!==c[k]?'<b><span class="sr-only">不同，</span>'+policyValue(source,k)+'</b>':
         policyValue(source,k))+'</td>').join('')+'</tr>').join('')+'</tbody>';
 }
+// RuleBook validates UTF-16 chars, and compares names without locale-specific
+// folds. In particular, a single letter such as ß is not a two-letter "SS".
+const ruleNameKey=id=>id.replace(/\p{L}/gu,ch=>{
+  const upper=ch.toUpperCase();
+  // Multi-character full uppercase can still have a shared lowercase form
+  // (for example Greek letters with iota subscript).
+  if(upper.length>1)return ch.toLowerCase();
+  return ch.charCodeAt(0)>127&&upper.charCodeAt(0)<=127?ch:upper;
+});
+function ruleNameIssue(r){
+  const id=r.id;
+  if(!id||id.length>32)return '规则名称需为 1–32 个字符';
+  if(/[\uD800-\uDFFF]/.test(id)||!/^[\p{L}\p{Nd}_-]+$/u.test(id))
+    return '名称只可用文字、数字、连字符和下划线';
+  const key=ruleNameKey(id);
+  if(config.brain.rules.some(other=>r!==other&&ruleNameKey(other.id)===key))return '规则名称重复，不区分大小写';
+  return '';
+}
 function ruleStatus(r){
   const low=r.metric==='low'||r.metric==='forecast';
   if(low?r.release<=r.threshold:r.release>=r.threshold)return low?'回退阈值应更高':'回退阈值应更低';
-  if(!r.enabled)return '已停用';
-  if(r.dryRun||config.brain.dryRun)return '只记录建议';
-  if(r.action==='cool'&&!config.brain.thermal)return '需开启自动温控';
-  return r.action==='alert'?'触发后本机提醒':'通过安全检查后执行';
+  const c=config.brain,applied=saved.brain.rules.find(rule=>rule.id===r.id);
+  const changed=JSON.stringify(applied)!==JSON.stringify(r)||saved.brain.dryRun!==c.dryRun||
+    (r.action==='cool'&&saved.brain.thermal!==c.thermal);
+  const prefix=changed?'草稿 · ':'';
+  if(!r.enabled)return prefix+'停用';
+  if(r.dryRun)return prefix+'仅模拟，触发时记入日志';
+  if(c.dryRun)return prefix+'全局只记录建议';
+  if(r.action==='cool')return prefix+(c.thermal?'核验温度后请求降温':'需开启自动温控');
+  return prefix+(r.action==='alert'?'触发后本机提醒':'触发后请求让路，仍需安全核验');
+}
+function syncRuleNote(row,r){
+  const note=row.querySelector('.rule-note'),name=row.querySelector('[data-path$=".id"]');
+  const issue=ruleNameIssue(r),text=issue||ruleStatus(r);
+  if(name.getAttribute('aria-invalid')!==String(!!issue))name.setAttribute('aria-invalid',String(!!issue));
+  if(note.textContent!==text)note.textContent=text;
+}
+function editRuleName(el){
+  const rule=config.brain.rules[+el.dataset.path.split('.')[2]];
+  if(!rule||rule.id===el.value)return;
+  rule.id=el.value;
+  // Renaming one side of a duplicate must clear both messages. Preserve
+  // the active input and caret, including at the end of IME composition.
+  $$('#flows .flow').forEach((row,i)=>syncRuleNote(row,config.brain.rules[i]));
+  policyImpact(packageReading(model.sample,aetherOf().thermalStage));
+  mark();
 }
 function policyImpact(temp){
   const box=$('#policyImpact'),c=config.brain,before=saved.brain;
   if(!box)return;
   const notes=[];
-  if(!c.dryRun){
-    const active=c.rules.filter(r=>r.enabled&&!r.dryRun).length;
-    if(before.dryRun&&active)notes.push('允许调整后，'+active+' 条非模拟规则也会参与执行。');
-    if(c.learning&&c.jobGovernor&&c.allowJobAssignment&&(before.dryRun||!before.learning||!before.jobGovernor||!before.allowJobAssignment))
-      notes.push('已勾选作业组限速。加入作业组的进程需退出才能脱离。');
-    if(c.thermal&&!temp.verified)notes.push('封装温度尚未核验，暂时不能据此启用降温。');
+  if(c.dryRun&&!before.dryRun){
+    notes.push('应用后停止新的进程和电源调整，不再增加学习样本。已生效的高温保护仍按原条件解除。');
+  }else if(!c.dryRun){
+    const active=c.rules.filter(r=>r.enabled&&!r.dryRun&&(r.action!=='cool'||c.thermal));
+    const coolingEnabled=!before.thermal&&c.thermal&&active.some(r=>r.action==='cool');
+    if(active.length&&(before.dryRun||coolingEnabled||JSON.stringify(c.rules)!==JSON.stringify(before.rules)))
+      notes.push('应用后有 '+active.length+' 条规则可发出提醒或调整请求。');
+    if(c.thermal&&connected&&!temp.verified)notes.push('尚未核验封装温度，暂时不能据此请求降温。');
   }
+  if(c.jobGovernor&&c.allowJobAssignment&&(!before.jobGovernor||!before.allowJobAssignment||
+    (!c.dryRun&&c.learning&&(before.dryRun||!before.learning))))
+    notes.push('应用后保留作业组授权。加入作业组的进程需退出才能脱离。');
   const text=notes.join(' ');
   if(box.textContent!==text)box.textContent=text;
-  box.hidden=!text;
+  if(box.hidden!==!text)box.hidden=!text;
 }
+// Execution authority is a live reading. A saved preference and a pending
+// change can both differ from it, including during recovery or reconnection.
+const policyMode=$('#policyMode');
 function showTemperatureSource(){
   const s=model.sample,a=aetherOf(),t=a.thermalStage;
   const original=policyModeName(saved.brain.dryRun),draft=policyModeName(config.brain.dryRun);
-  const exception=!connected?'连接中断':a.authority==='Blocked'?'当前只读保护':a.pendingCount||a.authority==='Recovering'?'正在恢复':
-    a.paused?'让路已暂停':a.authority==='Releasing'?'正在撤回':'';
-  const badge=original!==draft?original+' → '+draft+'（草稿）':(exception?'设置 · ':'已应用 · ')+original;
-  const mode=(exception?exception+'　':'')+badge;
-  if($('#policyMode').textContent!==mode)$('#policyMode').textContent=mode;
+  const conflict=settingsStale();
+  const state=!connected?'连接中断':!model.tick?'等待采样':a.authority==='Blocked'?'当前只读保护':
+    a.pendingCount?'恢复待核验':a.authority==='Recovering'?'正在恢复':a.authority==='Releasing'?'正在撤回':
+    s.locked?'已锁屏':a.paused?'让路已暂停':a.authority==='Candidate'?'等待确认':
+    a.authority==='Observer'&&(!saved.brain.dryRun||conflict)?'当前仅观察':
+    a.authority==='Active'&&conflict?'当前允许调整':
+    a.authority==='Active'&&saved.brain.dryRun?'执行状态待核验':'';
+  // Another window can save settings while the comparison is already open.
+  const header=$('#policyCompare thead th:nth-child(2)'),label=conflict?'原设置':'已应用';
+  if(header&&header.textContent!==label)header.textContent=label;
+  const mode=(state?'<span class="policy-live">'+state+'</span> ':'')+
+    '<span>'+(conflict?'原设置':state?'设置':'已应用')+' · '+original+'</span>'+
+    (original!==draft?' <span class="policy-draft">草稿应用后 · '+draft+'</span>':'');
+  if(policyMode.innerHTML!==mode)policyMode.innerHTML=mode;
   const temp=packageReading(s,t);
   policyImpact(temp);
-  $('#tempSource').textContent='CPU 封装温度 '+temp.value+'　'+temp.source+'　'+temp.status+(saved.brain.dryRun?' · 只记录建议':'');
-  $$('#stages .stage').forEach((e,i)=>e.classList.toggle('current',temp.verified&&saved.brain.thermal&&t===i));
+  const source=$('#tempSource'),current=connected&&model.tick>0&&!s.locked;
+  const reading=(!current?'上次采样 · ':'')+'CPU 封装温度 '+temp.value+'　'+temp.source+
+    (current&&!conflict?'　'+temp.status+(saved.brain.dryRun?' · 只记录建议':''):'');
+  const text=model.tick?reading:'等待封装温度采样';
+  if(source.textContent!==text)source.textContent=text;
+  $$('#stages .stage').forEach((e,i)=>e.classList.toggle('current',current&&!conflict&&temp.verified&&saved.brain.thermal&&t===i));
   const status=$('#guardMode');
-  if(status)status.textContent=saved.brain.dryRun?'只记录建议':authorityNames[aetherOf().authority]||'等待核验';
+  const actual=state||(a.authority==='Active'?'按需调整':saved.brain.dryRun&&!conflict?'只记录建议':'等待核验');
+  if(status.textContent!==actual)status.textContent=actual;
 }
 function rules(){
   const focus=document.activeElement?.dataset.path;
@@ -154,9 +216,10 @@ function rules(){
     '<div class="panel mode"><div class="scope-mode"><div class="row"><b>执行方式</b>'+
       '<div class="policy-choice" role="group" aria-label="执行方式">'+
       [true,false].map(d=>'<button data-dry="'+d+'" aria-pressed="'+(d===c.dryRun)+'">'+mode(d)+'</button>').join('')+'</div></div>'+
-      '<p class="small">'+(c.dryRun?'记录会触发的动作，不发起新的进程或电源调整。':'按下方勾选的范围调整。设为模拟的单条规则仍然只记日志。')+'</p></div>'+
+      '<p class="small">'+(c.dryRun!==saved.brain.dryRun?'应用草稿后，':'')+
+      (c.dryRun?'只记下建议，不发起新的进程或电源调整。':'按勾选范围和安全条件调整。标为「仅模拟」的规则只记日志。')+'</p></div>'+
       check('brain.learning','本机学习',c.learning,
-      !c.learning?'保留旧样本，停止增加样本与升级干预。':c.dryRun?'偏好已开启。只记录建议时不累积行为样本。':'按相似负载分组，分别记录正常运行和让路时的表现。')+'</div>'+
+      !c.learning?'保留旧样本，停止学习和升级干预。':c.dryRun?'已勾选。只记录建议时不增加学习样本。':'在负载相近时，对比正常运行和后台让路时的表现。')+'</div>'+
     '<div class="columns policy-columns"><div class="panel"><h2>何时介入</h2>'+
       check('brain.games','前台游戏',c.games,'遇到慢帧或性能核持续繁忙时，检查哪些后台任务在争用 CPU。')+
       check('brain.media','影音与直播',c.media,'保护播放、录制和音频进程，分别判断前台与播放帧。')+
@@ -178,21 +241,27 @@ function rules(){
       '<p class="caution">'+icon('warning')+'解除限速后，进程仍在作业组中，直到它自行退出。</p></div></div>';
   const metrics=Object.fromEntries(Object.entries(thresholds).map(([id,row])=>[id,row[0]]));
   const applicable={Any:'任意活动场景',...Object.fromEntries(Object.entries(scenes).filter(([k])=>k!=='Idle'))};
-  $('#flows').innerHTML=c.rules.map((r,i)=>{
+  const flows=c.rules.map((r,i)=>{
     const base='brain.rules.'+i+'.',low=['low','forecast'].includes(r.metric);
     const number=(path,val,extra)=>input(base+path,val,'number',extra+' required');
-    return '<div class="panel flow"><div class="row">'+field('规则名称',input(base+'id',r.id,'text','maxlength="32" required'))+
+    const issue=ruleNameIssue(r),nameAttrs='maxlength="32" required aria-invalid="'+!!issue+'" aria-describedby="ruleNote'+i+'"';
+    return '<div class="panel flow" role="group" aria-label="规则 '+(i+1)+'"><div class="row">'+field('规则名称',input(base+'id',r.id,'text',nameAttrs))+
       '<div class="actions">'+check(base+'enabled','启用',r.enabled)+check(base+'dryRun','仅模拟',r.dryRun)+
       '<button data-trial="'+i+'" aria-haspopup="dialog">试算</button><button data-delete="'+i+'">移除</button></div></div>'+
       '<div class="rule-grid">'+field('生效场景',select(base+'scene',applicable,r.scene))+
         field('指标',select(base+'metric',metrics,r.metric))+
-        field(low?'低至':'达到',number('threshold',r.threshold,'step="any" min="0"'))+
+        field(low?'触发 ≤':'触发 ≥',number('threshold',r.threshold,'step="any" min="0" max="'+metricCeiling[r.metric]+'"'))+
         field('持续时间 · 秒',number('seconds',r.seconds,'min="1" max="300"'))+
         field('执行动作',select(base+'action',{alert:'本地提醒',yield:'请求后台让路',cool:'请求降温（需 ≥82°C）'},r.action))+
-        '<div class="rule-note" role="status">'+ruleStatus(r)+'</div>'+
-        field(low?'回升至':'回落至',number('release',r.release,'step="any" min="0"'))+
+        '<div class="rule-note" id="ruleNote'+i+'" role="status">'+(issue||ruleStatus(r))+'</div>'+
+        field(low?'回退 ≥':'回退 ≤',number('release',r.release,'step="any" min="0" max="'+metricCeiling[r.metric]+'"'))+
         field('恢复等待 · 秒',number('releaseSeconds',r.releaseSeconds,'min="5" max="900"'))+'</div></div>';
-  }).join('')||'<div class="panel empty"><p>还没有自定义规则。可先用本机刚才的读数试算。</p><button class="plain" id="emptyTrial">选择指标试算'+icon('arrow')+'</button></div>';
+  });
+  const removed=removedRule.get(c);
+  if(removed)flows.splice(removed.index,0,'<div class="row removed-rule"><span>已从草稿移除「'+esc(removed.rule.id||'未命名规则')+'」</span>'+
+    '<button type="button" id="restoreRule" class="plain">'+icon('undo',15)+'撤销移除</button></div>');
+  if(!c.rules.length)flows.push('<div class="panel empty"><p>还没有自定义规则。可先用本机刚才的读数试算。</p><button class="plain" id="emptyTrial">选择指标试算'+icon('arrow')+'</button></div>');
+  $('#flows').innerHTML=flows.join('');
   $('#newRule').disabled=$('#tryRules').disabled=c.rules.length>=12;
   $('#stages').innerHTML=[
     ['不限制','不额外限频。传感器失联时不因缺测升级，已生效的高温保护会等可信读数恢复。'],
@@ -206,6 +275,12 @@ function rules(){
   showTemperatureSource();
   if(focus)$('#rules [data-path="'+CSS.escape(focus)+'"]')?.focus({preventScroll:true});
 }
+function focusRule(index){
+  const name=$('[data-path="brain.rules.'+index+'.id"]');
+  name.focus({preventScroll:true});
+  name.select();
+  name.scrollIntoView({block:'center'});
+}
 function setFeedback(){
   const ready=model.tick>0;
   const note=ready?'记录前 15 秒的可用采样，撤回让路并暂停 30 分钟。':'尚无采样，仍可撤回让路并暂停 30 分钟。';
@@ -214,11 +289,14 @@ function setFeedback(){
     if(el.textContent!==msg)el.textContent=msg;
   }
   const s=model.sample,id=s.learningTargetId||'',t=/^[a-f\d]{32}$/i.test(id)?s.learningTarget||'':'';
-  $('#target').textContent=t?'最近调整　'+t:'近期没有可豁免的程序';
-  $('.protect-line').hidden=!t;
+  const label=t?'最近调整　'+t:'近期没有可豁免的程序';
+  if($('#target').textContent!==label)$('#target').textContent=label;
+  if($('.protect-line').hidden!==!t)$('.protect-line').hidden=!t;
   $$('[data-protect]').forEach(el=>{
-    el.disabled=!t||el.dataset.busy==='1';
-    el.title=t?'豁免 '+t+' 的当前路径 30 天':'当前没有可豁免的调度对象';
+    const disabled=!t||el.dataset.busy==='1';
+    if(el.disabled!==disabled)el.disabled=disabled;
+    if(el.dataset.target===t&&el.dataset.targetId===id)return;
+    el.title=t?'豁免 30 天，仅保护 '+t+' 的当前路径':'豁免 30 天，当前没有可豁免的调度对象';
     el.setAttribute('aria-label',el.title);
     el.dataset.target=t;el.dataset.targetId=id;
   });
@@ -242,7 +320,6 @@ const logTypes=[
   ['recover','恢复',e=>/^(LEASE|WAL)/.test(e.rule)],
   ['check','学习与复核',e=>/^(LEARN|VERIFY|SPRT)/.test(e.rule)]
 ];
-const logTypeMap=Object.fromEntries(logTypes.map(([k,,f])=>[k,f]));
 const logPills=$('#auditPills');
 for(const [k,label] of logTypes){
   if(!$('#filter option[value="'+k+'"]'))$('#filter').add(new Option(label,k));
@@ -252,31 +329,61 @@ for(const [k,label] of logTypes){
   logPills.append(b);
 }
 for(const [key,title] of Object.entries(scenes))$('#auditScene').add(new Option(title,key));
+// An exact target is separate from free text. The same name can occur in
+// unrelated evidence or as the suffix of a different executable name.
+const auditTarget=document.createElement('button');
+auditTarget.id='auditTarget';auditTarget.type='button';auditTarget.hidden=true;
+auditTarget.innerHTML='<span></span>'+icon('cross',14);
+logPills.before(auditTarget);
+let targetFilter='';
+function setTargetFilter(name){
+  targetFilter=name.toLowerCase();
+  auditTarget.firstChild.textContent=name?'目标 · '+name:'';
+  auditTarget.title=name?'目标 · '+name+'，取消此筛选并保留其他条件':'';
+  auditTarget.setAttribute('aria-label',auditTarget.title);
+  auditTarget.hidden=!name;
+}
+function focusLogRow(index){
+  const rows=$$('#log details');
+  const row=rows.slice(index).find(r=>!r.hidden)||rows.slice(0,index).findLast(r=>!r.hidden);
+  (row?.querySelector('summary')||$('#search')).focus();
+}
 function filterAudit(){
   const words=$('#search').value.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
   const mode=$('#filter').value,scene=$('#auditScene').value,minutes=Number($('#auditPeriod').value);
   const ref=model?.sample?.time||Date.now();
   const counts=Object.fromEntries(logTypes.map(([k])=>[k,0]));
-  const rows=$$('#log details');
+  const rows=$$('#log details'),focused=document.activeElement?.closest('#log details');
+  const focusedPill=document.activeElement?.closest('#auditPills button');
   for(let i=0;i<rows.length;i++){
-    const row=rows[i],entry=history[i],time=Date.parse(entry.time);
-    const applicable=(!scene||scene===entry.scene)&&(!minutes||finite(time)&&time>=ref-minutes*60000&&time<=ref+3000)&&
+    const row=rows[i],time=row.traceTime;
+    const applicable=(!targetFilter||row.traceName===targetFilter)&&(!scene||scene===history[i].scene)&&
+      (!minutes||finite(time)&&time>=ref-minutes*60000&&time<=ref+3000)&&
       words.every(word=>row.searchText.includes(word));
-    if(applicable)for(const [k,,test] of logTypes)if(test(entry))counts[k]++;
-    row.hidden=!applicable||!logTypeMap[mode](entry);
+    if(applicable)for(const k of row.traceTypes)counts[k]++;
+    const hide=!applicable||!row.traceTypes.includes(mode);
+    if(row.hidden!==hide)row.hidden=hide;
   }
   const total=counts[mode];
-  $('#clearFilter').hidden=!words.length&&mode==='all'&&!scene&&!minutes;
-  $('#noMatch').hidden=total>0||!history.length;
+  const clear=$('#clearFilter'),empty=$('#noMatch');
+  const unfiltered=!words.length&&mode==='all'&&!scene&&!minutes&&!targetFilter;
+  if(clear.hidden!==unfiltered)clear.hidden=unfiltered;
+  if(empty.hidden!==(total>0||!history.length))empty.hidden=total>0||!history.length;
   const text=total+' / '+history.length;
   if($('#matchCount').textContent!==text)$('#matchCount').textContent=text;
   for(const b of logPills.children){
     const k=b.dataset.auditPill,active=mode===k;
-    b.hidden=k!=='all'&&!active&&!counts[k];
-    b.setAttribute('aria-pressed',String(active));
-    b.lastElementChild.textContent=counts[k];
+    const hide=k!=='all'&&!active&&!counts[k];
+    if(b.hidden!==hide)b.hidden=hide;
+    if(b.getAttribute('aria-pressed')!==String(active))b.setAttribute('aria-pressed',String(active));
+    if(b.lastElementChild.textContent!==String(counts[k]))b.lastElementChild.textContent=counts[k];
   }
-  logPills.hidden=!history.length;
+  if(logPills.hidden!==!history.length)logPills.hidden=!history.length;
+  if(focused?.hidden)focusLogRow(rows.indexOf(focused));
+  if(focusedPill&&(focusedPill.hidden||logPills.hidden)){
+    const active=logPills.querySelector('[aria-pressed="true"]');
+    (logPills.hidden?$('#search'):active||$('#filter')).focus();
+  }
 }
 logPills.addEventListener('click',e=>{
   const b=e.target.closest('[data-audit-pill]');
@@ -284,9 +391,16 @@ logPills.addEventListener('click',e=>{
   $('#filter').value=b.dataset.auditPill;filterAudit();
 });
 let revealLog=null;
+function revealAuditSearch(){
+  $('.log-tools').scrollIntoView({block:'start'});
+  // The filters stack above the search field on a narrow display. The
+  // sticky header can leave less room than the full stack in landscape.
+  const search=$('#search');
+  if(search.getBoundingClientRect().bottom>innerHeight-12)search.scrollIntoView({block:'center'});
+}
 function findRecords(){
   if(tab!==3)go(3);
-  $('.log-tools').scrollIntoView({block:'start'});
+  revealAuditSearch();
   const search=$('#search');
   search.focus({preventScroll:true});
   revealLog?.abort();
@@ -296,21 +410,29 @@ function findRecords(){
   // subsequent pointer/scroll instead of pulling the reader back to the box.
   for(const type of ['pointerdown','wheel','touchstart'])
     window.addEventListener(type,()=>job.abort(),{signal:job.signal,passive:true});
-
 }
 $('#jumpLog').onclick=findRecords;
-$('#search').addEventListener('input',filterAudit);
+$('#search').title='空格组合关键词，按 Enter 查看首条匹配记录';
+$('#search').addEventListener('input',e=>{if(!e.isComposing)filterAudit()});
+$('#search').addEventListener('compositionend',filterAudit);
+$('#search').addEventListener('keydown',e=>{
+  if(e.key!=='Enter'||e.isComposing||e.keyCode===229||e.ctrlKey||e.metaKey||e.altKey||e.shiftKey||e.repeat)return;
+  const row=$('#log details:not([hidden])');
+  if(!row)return;
+  e.preventDefault();row.open=true;row.querySelector('summary').focus();
+});
 for(const id of ['#filter','#auditPeriod','#auditScene'])$(id).addEventListener('change',filterAudit);
+auditTarget.onclick=()=>{setTargetFilter('');filterAudit();$('#search').focus()};
 $('#clearFilter').addEventListener('click',()=>{
   $('#search').value='';$('#filter').value='all';$('#auditPeriod').value='0';$('#auditScene').value='';
-  filterAudit();$('#search').focus();
+  setTargetFilter('');filterAudit();$('#search').focus();
 });
 
 // Link only to an actual nearby observation in the live ring. When a
 // recording expires between rendering and pressing the button, leave the
 // user's existing selection in place.
 function nearLog(timestamp){
-  const ms=Date.parse(timestamp),t=model.series.time;
+  const ms=typeof timestamp==='number'?timestamp:Date.parse(timestamp),t=model.series.time;
   if(!finite(ms)||!t.length)return -1;
   if(range==='slow'){
     // Timestamped at the start, each completed bucket is [start,start+5 s).
@@ -342,6 +464,9 @@ function recordPoint(point){
 function makeLogItem(entry){
   const row=document.createElement('details'),name=entry.target||'';
   row.dataset.time=entry.time;
+  row.traceTime=Date.parse(entry.time);
+  row.traceName=name.toLowerCase();
+  row.traceTypes=logTypes.filter(([,,test])=>test(entry)).map(([k])=>k);
   row.searchText=[entry.rule,entry.action,entry.result,name,scenes[entry.scene],entry.scene,
     clock(entry.time,true),ruleGroup(entry.rule),...(entry.evidence||[])].join(' ').toLocaleLowerCase();
   row.innerHTML='<summary><time>'+clock(entry.time,true)+
@@ -350,32 +475,45 @@ function makeLogItem(entry){
     '<p>'+esc(scenes[entry.scene]||entry.scene)+' · <span title="'+esc(entry.rule)+'">'+ruleGroup(entry.rule)+'</span>'+(name?' · '+esc(name):'')+'</p>'+
     (entry.evidence||[]).map(note=>'<p>'+esc(note)+'</p>').join('')+
     (entry.before?'<p>调整前　'+esc(recordPoint(entry.before))+'</p>':'')+(entry.after?'<p>复核时　'+esc(recordPoint(entry.after))+'</p>':'')+
-    (feedbackReview.valid(entry)?'<button type="button" data-review-log>'+icon('history',14)+'回看反馈前 15 秒</button>':'')+
+    (row.traceTypes.includes('review')?'<button type="button" data-review-log>'+icon('history',14)+'回看反馈前 15 秒</button>':'')+
     '<button type="button" class="log-locate" title="回到监看，替换当前定格" hidden>'+icon('inspect')+'<span></span></button>'+
-    (/^[^\\/:*?"<>|]+\.exe$/i.test(name)?'<button type="button" data-exempt>始终豁免 '+esc(name)+'</button>':'')+
-    '<button type="button" data-copy-audit>'+icon('copy',14)+'复制摘要</button></div>';
+    (/^[^\\/:*?"<>|]+\.exe$/i.test(name)?'<button type="button" data-same-target aria-label="看同名程序记录，目标 '+esc(name)+'" title="按目标程序名精确筛选，保留其他条件">'+
+      icon('search',14)+'看同名程序记录</button><button type="button" data-exempt>始终豁免 '+esc(name)+'</button>':'')+
+    '<button type="button" data-copy-audit>'+icon('copy',14)+($('#includeEvidence').checked?'复制含原文摘要':'复制摘要')+'</button></div>';
+  row.locate=row.querySelector('.log-locate');
   return row;
 }
 function locateButton(row,i){
-  const button=row.querySelector('.log-locate'),pointId=nearLog(history[i].time);
-  button.hidden=pointId<0;
-  if(pointId<0){button.removeAttribute('data-locate');return}
-  button.dataset.locate=i;
-  button.querySelector('span').textContent='看 '+clock(model.series.time[pointId])+' 附近的曲线';
+  const button=row.locate,pointId=nearLog(row.traceTime);
+  if(pointId<0){
+    if(button.hidden)return;
+    if(document.activeElement===button)row.querySelector('summary').focus();
+    button.hidden=true;button.removeAttribute('data-locate');return;
+  }
+  if(button.hidden)button.hidden=false;
+  if(button.dataset.locate!==String(i))button.dataset.locate=i;
+  const time=model.series.time[pointId];
+  if(row.nearTime!==time){
+    row.nearTime=time;
+    button.querySelector('span').textContent='看 '+clock(time)+' 附近的曲线';
+  }
 }
 function updateLog(items,force){
   // Reuse the original nodes even when a new trace arrives. Rebuilding an
   // open disclosure can move focus while a user is copying or exempting.
-  const log=$('#log'),old=new Map();
-  for(const row of log.querySelectorAll('details')){
+  const log=$('#log'),old=new Map(),active=document.activeElement;
+  const rows=$$('#log details'),focused=active?.closest('#log details');
+  for(const row of rows){
     if(!old.has(row.traceKey))old.set(row.traceKey,[]);
     old.get(row.traceKey).push(row);
   }
   const first=!history.length;
   history=items;cause();feedbackReview.update(items);
   if(!items.length){
-    log.innerHTML='<div class="empty">'+icon('history',26)+'<p>暂无决策记录。等待场景变化后再查看。</p></div>';
-    filterAudit();return;
+    if(!log.querySelector('.empty'))log.innerHTML='<div class="empty">'+icon('history',26)+'<p>暂无决策记录。等待场景变化后再查看。</p></div>';
+    filterAudit();
+    if(focused)$('#search').focus();
+    return;
   }
   log.querySelector('.empty')?.remove();
   for(let i=0;i<items.length;i++){
@@ -383,9 +521,12 @@ function updateLog(items,force){
     const row=old.get(key)?.shift()||makeLogItem(entry);
     row.traceKey=key;
     if(!i&&first&&force)row.open=true;
-    for(const name of ['copyAudit','exempt','reviewLog']){
-      const el=row.querySelector('[data-'+name.replace(/[A-Z]/g,x=>'-'+x.toLowerCase())+']');
-      if(el)el.dataset[name]=i;
+    if(row.traceIndex!==i){
+      row.traceIndex=i;
+      for(const name of ['copyAudit','exempt','reviewLog']){
+        const el=row.querySelector('[data-'+name.replace(/[A-Z]/g,x=>'-'+x.toLowerCase())+']');
+        if(el)el.dataset[name]=i;
+      }
     }
     locateButton(row,i);
     const before=log.children[i];
@@ -395,13 +536,17 @@ function updateLog(items,force){
     }
   }
   for(const rows of old.values())for(const row of rows)row.remove();
-  evidenceChoice($('#includeEvidence').checked);
   filterAudit();
+  if(focused&&document.activeElement===document.body){
+    if(active.isConnected&&!active.hidden&&!focused.hidden)active.focus({preventScroll:true});
+    else focusLogRow(rows.indexOf(focused));
+  }
 }
 function evidenceChoice(enabled){
-  $('#includeEvidence').checked=enabled;
+  if($('#includeEvidence').checked!==enabled)$('#includeEvidence').checked=enabled;
+  const text=enabled?'复制含原文摘要':'复制摘要';
   for(const button of $$('#log [data-copy-audit]')){
-    button.lastChild.textContent=enabled?'复制含原文摘要':'复制摘要';
+    if(button.lastChild.textContent!==text)button.lastChild.textContent=text;
   }
 }
 $('#includeEvidence').onchange=e=>evidenceChoice(e.currentTarget.checked);
@@ -448,7 +593,7 @@ async function refreshAudit(force){
     auditPending=false;
     if(revealLog){
       if(!revealLog.signal.aborted&&tab===3&&document.activeElement===$('#search'))
-        $('.log-tools').scrollIntoView({block:'start'});
+        revealAuditSearch();
       revealLog.abort();revealLog=null;
     }
   }
@@ -482,6 +627,9 @@ async function feedback(button){
     setFeedback();
   },1500)}
 }
+$('#flows').addEventListener('compositionend',e=>{
+  if(!saving&&config&&e.target.matches('[data-path$=".id"]'))editRuleName(e.target);
+});
 document.addEventListener('input',e=>{
   if(!config||saving)return;
   const el=e.target;
@@ -489,6 +637,10 @@ document.addEventListener('input',e=>{
     config.brain.whitelist=el.value.split(/[,，;；\n]+/).map(v=>v.trim()).filter(Boolean);mark();return;
   }
   if(!el.dataset.path)return;
+  if(el.matches('#flows [data-path$=".id"]')){
+    if(!e.isComposing)editRuleName(el);
+    return;
+  }
   const parts=el.dataset.path.split('.'),last=parts.pop();
   const obj=parts.reduce((v,k)=>v[k],config);
   const v=el.type==='checkbox'?el.checked:typeof obj[last]==='number'?Number(el.value):el.value;
@@ -519,8 +671,8 @@ document.addEventListener('input',e=>{
     preview();
   }
   if(tab===2&&el.closest('.flow')){
-    el.closest('.flow').querySelector('.rule-note').textContent=ruleStatus(obj);
-    if(last==='enabled')policyImpact(packageReading(model.sample,aetherOf().thermalStage));
+    syncRuleNote(el.closest('.flow'),obj);
+    policyImpact(packageReading(model.sample,aetherOf().thermalStage));
   }
 });
 document.addEventListener('change',e=>{
@@ -572,6 +724,14 @@ document.addEventListener('click',async e=>{
   }
   if(d.copyAudit!=null){await copyRecord(history[+d.copyAudit]);return}
   if(d.reviewLog!=null){feedbackReview.show(history[+d.reviewLog]);return}
+  if(d.sameTarget!=null){
+    const target=history[el.closest('details').traceIndex]?.target;
+    if(target){
+      setTargetFilter(target);filterAudit();
+      auditTarget.focus({preventScroll:true});auditTarget.scrollIntoView({block:'start'});
+    }
+    return;
+  }
   if(d.dry!=null&&!saving){
     if(config.brain.dryRun!==(d.dry==='true'))keepPolicyEdit('dryRun');
     config.brain.dryRun=d.dry==='true';rules();mark();
@@ -579,7 +739,21 @@ document.addEventListener('click',async e=>{
   }
   if(d.trial!=null){openTrial(+d.trial);return}
   if(el.id==='tryRules'||el.id==='emptyTrial'){openTrial(-1);return}
-  if(d.delete!=null){config.brain.rules.splice(+d.delete,1);rules();mark();return}
+  if(d.delete!=null&&!saving){
+    const index=+d.delete,[rule]=config.brain.rules.splice(index,1);
+    removedRule.set(config.brain,{index,rule});
+    rules();mark();$('#restoreRule').focus();return;
+  }
+  if(el.id==='restoreRule'&&!saving){
+    const c=config.brain,removed=removedRule.get(c);
+    if(!removed)return;
+    if(c.rules.length>=12)return toast('已有 12 条规则，无法再添加。');
+    if(c.rules.some(r=>ruleNameKey(r.id)===ruleNameKey(removed.rule.id)))
+      return toast('草稿中已有同名规则，请先改名。');
+    c.rules.splice(removed.index,0,removed.rule);
+    removedRule.delete(c);
+    rules();mark();focusRule(removed.index);return;
+  }
   if(d.locate!=null){showRecord(history[+d.locate]);return}
   if(d.exempt!=null){
     if(updateInProgress())return toast('更新中。请等安装完成或取消下载后再修改豁免名单。');
@@ -595,7 +769,7 @@ document.addEventListener('click',async e=>{
       const haveTemp=packageReading(model.sample,aetherOf().thermalStage).verified;
       const metric=haveTemp?'cpuTemp':'commit';
       config.brain.rules.push(freshRule(metric));
-      rules();mark();$$('.flow').at(-1).scrollIntoView({block:'nearest'});break;
+      rules();mark();focusRule(config.brain.rules.length-1);break;
     }
     case 'tourTrial':go(2);if(tab===2)openTrial(-1);break;
     case 'refresh':await audit();break;

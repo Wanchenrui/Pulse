@@ -115,6 +115,16 @@ async function main(){
   }),'Live stream, accounting, audit and session history all use the sample source');
   await p.click('#paper');
   await p.click('#proToggle');
+  await p.click('#customTracksBtn');
+  await p.click('[data-research-preset="stutter"]');
+  await p.click('#favoriteTracks');
+  await p.keyboard.press('Escape');
+  await p.keyboard.press('Control+k');
+  await p.fill('#cmdInput','运行解读');
+  await p.keyboard.press('Enter');
+  await p.waitForSelector('#guideNow:visible');
+  check(await p.locator('#guideStamp').innerText().then(t=>t.includes('模拟快照')),'The interpretation explicitly identifies a synthetic snapshot');
+  await p.keyboard.press('Escape');
   await p.evaluate(()=>StudioView.persist({restoreTracks:true,tracks:['cpu','gpu']}));
   for(let i=0;i<60;i++){
     if(fs.existsSync(view)&&JSON.parse(fs.readFileSync(view,'utf8')).restoreTracks)break;
@@ -123,6 +133,9 @@ async function main(){
   const saved=JSON.parse(fs.readFileSync(view,'utf8'));
   check(saved.appearance==='dark'&&saved.research&&saved.restoreTracks&&saved.tracks.join(',')==='cpu,gpu',
     'Theme, research mode and custom tracks recorded only in demo-data');
+  check(saved.recentCommands.join()==='explain'&&saved.favoriteTracks.length===1&&
+    saved.favoriteTracks[0].join()==='fps,low,p99,dpc,cpu,gpu'&&!JSON.stringify(saved).includes('运行解读'),
+    'Favorite order and stable command ID persist without search text');
   await p.reload({waitUntil:'domcontentloaded'});
   await p.waitForFunction(()=>connected&&model?.demo);
   check(await p.evaluate(()=>tab===0&&window.customMetricIds?.join(',')==='cpu,gpu'&&
@@ -156,6 +169,11 @@ async function main(){
   const third=await open();
   check(await third.page.evaluate(()=>StudioView.options.research&&document.documentElement.dataset.night==='true'&&
     window.customMetricIds?.join(',')==='cpu,gpu'),'Fresh launch restores preferences after all prior sessions exited');
+  await third.page.keyboard.press('Control+k');
+  check(await third.page.evaluate(()=>$('#cmdOption0').textContent.includes('最近使用')&&
+    $('#cmdOption0').textContent.includes('运行解读')&&StudioView.options.favoriteTracks[0].join()==='fps,low,p99,dpc,cpu,gpu'&&
+    !$('#shortcuts').open&&!dirty),'New process and browser restore favorites and recent commands without executing them');
+  await third.page.keyboard.press('Escape');
   await finish(third);
   assert.deepEqual(fs.readdirSync(data),['studio-view.json']);
   assert.deepEqual(failures,[]);

@@ -3,8 +3,11 @@
 // current desktop values or the axis of the currently open live chart.
 const feedbackReview=(()=>{
   const box=$('#review'), pick=$('#reviewPick'), slider=$('#reviewSample'), chart=$('#reviewPlot');
-  let records=[],record=null, samples=[], current=-1;
-  const stamp=item=>item.time;
+  let records=[],record=null, samples=[], current=-1,preferNew=false;
+  // The log can contain multiple decisions with the same timestamp. Match
+  // the capture as well so the chosen samples and the CSV stay in sync.
+  const sameCapture=(a,b)=>a===b||!!(a&&b&&a.time===b.time&&JSON.stringify(a.replay)===JSON.stringify(b.replay));
+  const missing=(v,key)=>v<0||(key===1||key===2)&&v===0;
   function valid(item){
     const r=item?.replay;
     return item?.rule==='USER_CONTEXT' && typeof item.time==='string' && finite(Date.parse(item.time))
@@ -68,7 +71,7 @@ const feedbackReview=(()=>{
     const ceiling=maximum>base?Math.ceil(maximum/100)*100:base;
     let bars='', any=false;
     for(const [i,p] of samples.entries()){
-      if(p[key]<0)continue;
+      if(missing(p[key],key))continue;
       any=true;
       bars+='<i data-idx="'+i+'" style="left:'+xs(p[0])+'%;height:'+Math.min(100,p[key]/ceiling*100)+'%"></i>';
     }
@@ -98,8 +101,8 @@ const feedbackReview=(()=>{
   function load(item){
     record=item;
     samples=item.replay.points;
-    pick.value=item.time;
-    $('#latestReview').hidden=item.time===records[0]?.time;
+    pick.selectedIndex=records.indexOf(item);
+    $('#latestReview').hidden=pick.selectedIndex===0;
     const media=interval(item.replay.mediaGap), front=interval(item.replay.foregroundGap);
     const audio=samples.filter(p=>p[7]>=0);
     const active=samples.filter(p=>p[9]&1).length;
@@ -123,7 +126,10 @@ const feedbackReview=(()=>{
     const end=Number(button.dataset.age), duration=Number(button.dataset.duration);
     select(nearest(end),{name:button.dataset.stream,end,duration});
   }
-  pick.addEventListener('change',()=>{const entry=records.find(r=>r.time===pick.value);if(entry)load(entry)});
+  // A deliberate choice wins over a pending jump after reporting trouble.
+  box.addEventListener('input',()=>preferNew=false);
+  box.addEventListener('click',()=>preferNew=false);
+  pick.addEventListener('change',()=>{const entry=records[pick.selectedIndex];if(entry)load(entry)});
   slider.addEventListener('input',()=>select(Number(slider.value)));
   chart.addEventListener('click',e=>{
     const gap=e.target.closest('[data-age]');
@@ -139,6 +145,7 @@ const feedbackReview=(()=>{
   });
   function show(item){
     if(!valid(item))return;
+    preferNew=false;
     load(item);
     box.scrollIntoView({block:'start'});
     const focus=slider.disabled?pick:slider;
@@ -158,7 +165,7 @@ const feedbackReview=(()=>{
     const columns=['TraceTimeISO','AgeMs','MediaP99ms','ForegroundP99ms','PCorePct','GpuPct',
       'CommitPct','DownloadKiBps','AudioGlitches','Renders','Flags','ThermalStage'];
     const iso=new Date(record.time).toISOString();
-    const rows=samples.map(p=>[iso,...p.map((v,i)=>v<0||((i===1||i===2)&&v===0)?'':i>0&&i<6?v/10:v)]);
+    const rows=samples.map(p=>[iso,...p.map((v,i)=>missing(v,i)?'':i>0&&i<6?v/10:v)]);
     PulseResearch.downloadTable(columns,rows,'Pulse-feedback-'+Date.parse(record.time)+'.csv');
     toast('已导出反馈前 '+samples.length+' 条采样，缺测项留空');
   }
@@ -170,23 +177,31 @@ const feedbackReview=(()=>{
   }
   $('#reviewPrev').onclick=e=>advanceBy(-1,e.currentTarget);
   $('#reviewNext').onclick=e=>advanceBy(1,e.currentTarget);
-  let preferNew=false;
   return {valid,show,summary,expectNew(){preferNew=true},update(items){
-    const prior=records[0]?.time,selected=record?.time;
-    const next=items.filter(valid);
-    if(!next.length){records=[];record=null;samples=[];box.hidden=true;return}
-    box.hidden=false;
-    if(next.length===records.length&&next.every((r,i)=>r.time===records[i].time))return;
-    records=next;
-    pick.replaceChildren(...records.map((r,i)=>new Option((i===0?'最近 · ':'')+clock(r.time,true),stamp(r))));
-    const accepting=preferNew&&prior!==records[0].time;
-    if(accepting)preferNew=false;
-    if(!accepting&&records.some(r=>r.time===selected)){
-      pick.value=selected;
-      $('#latestReview').hidden=selected===records[0].time;
+    const prior=records[0],focused=box.contains(document.activeElement),next=items.filter(valid);
+    if(!next.length){
+      if(!box.hidden)box.hidden=true;
+      records=[];record=null;samples=[];
+      if(focused)$('#search').focus();
       return;
     }
-    load(records[0]);
+    if(box.hidden)box.hidden=false;
+    const unchanged=next.length===records.length&&next.every((r,i)=>sameCapture(r,records[i]));
+    records=next;
+    if(unchanged)return;
+    const selected=records.findIndex(r=>sameCapture(r,record)),counts=new Map();
+    pick.replaceChildren(...records.map((r,i)=>{
+      const time=clock(r.time,true),n=(counts.get(time)||0)+1;
+      counts.set(time,n);
+      return new Option((i===0?'最近 · ':'')+time+(n>1?'（'+n+'）':''),r.time);
+    }));
+    const accepting=preferNew&&!sameCapture(prior,records[0]);
+    if(accepting)preferNew=false;
+    if(!accepting&&selected>=0){
+      pick.selectedIndex=selected;
+      $('#latestReview').hidden=selected===0;
+    }else load(records[0]);
+    if(focused&&document.activeElement===document.body)pick.focus();
   }};
 })();
 

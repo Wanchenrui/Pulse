@@ -38,6 +38,20 @@ function keys(){
   const available=all.filter(id=>series[id]?.some(finite));
   return available.length?available:all;
 }
+// One physical disk can have up to 26 drive letters. Use its original slot
+// in narrow labels only. Baselines and saved files still use label().
+function longDrive(id){
+  const slot=id.startsWith('disk1')?1:id.startsWith('disk2')?2:0;
+  return slot&&diskName(slot).length>9?slot:0;
+}
+function chartLabel(id){
+  const slot=longDrive(id);
+  return slot?'盘 '+slot+' '+diskSuffix[id.slice(5)]:label(id);
+}
+function driveNote(ids){
+  if(!ids.some(longDrive))return '';
+  return [...new Set(ids.map(longDrive))].filter(Boolean).sort().map(n=>'盘 '+n+' 对应 '+diskName(n)+'。').join('');
+}
 // The recorded event is a point. A ten-second grid cell is an interval.
 // Keep both separate from the actual time of each available field.
 function recorderTime(i,withDate=false){
@@ -106,16 +120,19 @@ function nearest(time){
   return k;
 }
 let replaySerial=0;
-function selectPoint(i,reveal=false){
-  if(!series.time.length||!Number.isInteger(i)||i<0&&reveal)return;
+function capturePlot(){
+  // Freeze hardware identities as well as numeric samples. The next live
+  // tick may already point to another physical drive in the same slot.
+  const {diskCount,disk1Label,disk2Label}=model.sample;
+  return {series:structuredClone(model.series),disks:{diskCount,disk1Label,disk2Label}};
+}
+function selectPoint(i,reveal=false,snapshot=null){
+  if(!(snapshot?.series||series).time.length||!Number.isInteger(i)||i<0&&reveal)return;
   if(reveal&&fitPoint(i)!==i)measureBounds=null;
   replaySerial++;
   if(!paused&&!archive){
-    series=structuredClone(model.series);
-    // Freeze hardware identities as well as numeric samples. The next live
-    // tick may already point to another physical drive in the same slot.
-    const {diskCount,disk1Label,disk2Label}=model.sample;
-    frozenDisks={diskCount,disk1Label,disk2Label};
+    const frozen=snapshot||capturePlot();
+    series=frozen.series;frozenDisks=frozen.disks;
   }
   paused=true;
   pin=fitPoint(i);
@@ -157,6 +174,9 @@ function ruler(c,left,right,start,end,top,bottom,axis,ink,grid){
   const span=Math.max(1,end-start),width=right-left;
   const wanted=c.measureText('00:00:00').width+23;
   const n=Math.max(1,Math.floor(width/wanted));
+  // A narrow plot often has just one wall-clock tick. Mark the extent of
+  // the displayed interval instead. The grid stays aligned to the clock.
+  const endpoints=n<3&&span>=1000;
   const steps=[1,2,5,10,15,30,60,120,300,600,900,1800,3600,7200,10800,21600,43200,86400];
   const step=steps.find(d=>1000*d*n>=span)||Math.ceil(span/(3600000*n))*3600;
   const parts=step<=2?step===1?5:4:step%6===0?6:5;
@@ -174,13 +194,25 @@ function ruler(c,left,right,start,end,top,bottom,axis,ink,grid){
     c.fillRect(X,bottom,1,major?6:3);
     if(!major)continue;
     marks.push(X);
+    if(endpoints)continue;
     const time=clock(t),w=c.measureText(time).width;
     const cx=Math.max(left+w/2,Math.min(right-w/2,X));
     if(cx-w/2<lastRight+9)continue;
     c.textAlign='center';c.fillText(time,cx,axis,Math.max(1,width));
     lastRight=cx+w/2;
   }
-  if(!marks.length){
+  if(endpoints){
+    const finish=clock(end),space=width-c.measureText(finish).width-8;
+    let begin=clock(start);
+    if(c.measureText(begin).width>space)begin=intervalClock(-span).split('.')[0];
+    c.globalAlpha=1;c.fillStyle=ink;
+    if(c.measureText(begin).width<=space){
+      c.textAlign='left';c.fillText(begin,left,axis);
+      c.fillRect(left,bottom,1,5);
+    }
+    c.textAlign='right';c.fillText(finish,right,axis,Math.max(1,width));
+    c.fillRect(right-1,bottom,1,5);
+  }else if(!marks.length){
     c.globalAlpha=1;c.fillStyle=ink;c.textAlign='right';
     c.fillText(clock(end),right,axis,Math.max(1,width));
   }
@@ -261,8 +293,8 @@ function readChannels(i){
   $$('.track').forEach((b,j)=>{
     const id=g.ids[j],v=sampleAt(i,id),reading=readingText(id,v);
     b.classList.toggle('compact',reading.length>5||reading.length>3&&unit(id).length>3);
-    b.children[1].textContent=reading;
-    b.children[2].hidden=!finite(v);
+    setText(b.children[1],reading);
+    setHidden(b.children[2],!finite(v));
     const ext=$('#extrema').children[j];
     if(anchor!==null&&ext){
       const value=difference(i,id),split=value.indexOf(' '),line=ext.lastElementChild;
@@ -293,13 +325,13 @@ function showExtremes(ids){
   ids.forEach((id,j)=>{
     const el=box.children[j],{index,low}=extreme(id),tag=low?'最低':'最高';
     const v=sampleAt(index,id);
-    el.firstElementChild.textContent=tag+(index<0?'':' ↗');
-    el.lastElementChild.textContent=readingText(id,v);
-    el.dataset.jump=j;
-    el.dataset.stamp=index<0?'':String(series.time[index]);
-    el.disabled=index<0;
-    el.title=index<0?'该段没有可用读数':'跳到 '+(rowClock(id,index)||recorderTime(index))+'　'+format(id,v);
-    el.setAttribute('aria-label',label(id)+'　'+tag+'　'+el.title);
+    setText(el.firstElementChild,tag+(index<0?'':' ↗'));
+    setText(el.lastElementChild,readingText(id,v));
+    setAttr(el,'data-jump',j);
+    setAttr(el,'data-stamp',index<0?'':series.time[index]);
+    if(el.disabled!==(index<0))el.disabled=index<0;
+    setAttr(el,'title',index<0?'该段没有可用读数':'跳到 '+(rowClock(id,index)||recorderTime(index))+'　'+format(id,v));
+    setAttr(el,'aria-label',label(id)+' '+el.firstElementChild.textContent+' '+format(id,v));
   });
 }
 function plotLines(canvas,w,h,ratio){
@@ -438,15 +470,15 @@ function overlay(){
   const hover=!paused&&markX!==null&&series.time.length>0;
   const i=hover?selectedAt(markX):selectedPoint();
   if(!paused){
-    $('#readMode').textContent=!connected?'上次采样':hover?'游标':range==='slow'?'5 秒均值':'实时';
-    $('#timestamp').textContent=series.time.length?clock(series.time[hover?i:activeSample()]):'等待采样';
+    setText($('#readMode'),!connected?'上次采样':hover?'游标':range==='slow'?'5 秒均值':'实时');
+    setText($('#timestamp'),series.time.length?clock(series.time[hover?i:activeSample()]):'等待采样');
   }
   if(tooltipSample===i&&tip.hidden===!hover)return;
   tooltipSample=i;
   c.clearRect(0,0,g.w,g.h);
   crosshair(c,g,i);
   readChannels(i<0?activeSample():i);
-  tip.hidden=!hover;
+  setHidden(tip,!hover);
   if(!hover)return;
   tip.textContent=clock(series.time[i]);
   tip.style.left=Math.max(0,Math.min(g.w-tip.offsetWidth,g.x(series.time[i])-tip.offsetWidth/2))+'px';
@@ -586,7 +618,7 @@ function cpuPowerNote(watts,origin,stamp,windowMs,frozen=false){
 
 function renderDetails(){
   const s=model.sample,a=aetherOf(),hist=$('#hist');
-  hist.hidden=true;
+  setHidden(hist,true);
   if(paused&&selectedPoint()>=0){
     const index=selectedPoint();
     $('#detailTitle').textContent=(eventReplay()?'所选时段':!archive&&range==='slow'?'5 秒均值':'所选采样')+' · '+recorderTime(index);
@@ -594,21 +626,22 @@ function renderDetails(){
     const cpu=domain===0?cpuPowerNote(series.cpuPower?.[index],series.cpuPowerSource?.[index],
       series.cpuPowerStamp?.[index],series.cpuPowerWindowMs?.[index],true):'';
     const note=cpu?'封装功耗　'+cpu+'。 ':domain===1&&power>0?'功耗采集于 '+clock(power)+'.'+String(power%1000).padStart(3,'0')+'。 ':'';
-    const readings=metricIds[domain].filter(includeMetric).map(k=>{
+    const metrics=metricIds[domain].filter(includeMetric);
+    const readings=metrics.map(k=>{
       const v=sampleAt(index,k);
       const value=k==='mic'&&v===1?'静音':k==='mic'&&v===0?'未静音':
         k==='forecast'&&v===0&&series.commit?.[index]>=95?'已达到':format(k,v);
-      return [label(k),value,rowClock(k,index)];
+      return [chartLabel(k),value,rowClock(k,index)];
     });
     if(domain===2)readings.splice(3,0,['距提交上限',roomText(series.room?.[index]),finite(series.room?.[index])?rowClock('commit',index):'']);
     const stamp=domain===2&&!rowClock('commit',index)&&Number.isFinite(series.commitStamp?.[index])?
       '提交比例和余量采于 '+clock(series.commitStamp[index])+'。':'';
     const missing=readings.some(([,v])=>v==='—')?'横线表示所选时刻没有可用记录。':'';
     const at=eventReplay()&&readings.some(([,v,t])=>t)?'名称下方是该项最后一条有效记录的时间。':'';
-    $('#detail').innerHTML=panel(readings,at+note+stamp+missing);
+    updateValues($('#detail'),readings,driveNote(metrics)+at+note+stamp+missing);
     return;
   }
-  $('#detailTitle').textContent=connected?'实时读数':'上次采样';
+  setText($('#detailTitle'),connected?'实时读数':'上次采样');
   // Use the chart's value for this same instant only. Slow rows are
   // averages and should never overwrite a live reading in the table.
   const same=range==='fast'&&series.time.length>0&&series.time.at(-1)===s.time;
@@ -675,15 +708,17 @@ function renderDetails(){
       }
       break;
     }
-    case 4:
-      rows=[1,2].filter(diskPresent).flatMap(i=>{
-        const k='disk'+i,d=diskName(i);
+    case 4:{
+      const present=[1,2].filter(diskPresent);
+      rows=present.flatMap(i=>{
+        const k='disk'+i,d=longDrive(k)?'盘 '+i:diskName(i);
         return [[d+' 温度',m(k+'Temp')],[d+' 探头 2 / 3',pair(k+'Probe2',k+'Probe3','°C')],
           [d+' 读 / 写',pair(k+'Read',k+'Write','MiB/s')],[d+' 响应',m(k+'Ms','ms',2)],[d+' 队列',m(k+'Queue','',2)],
           [d+' IOPS',m(k+'Ops','')],[d+' 剩余寿命',m(k+'Life')],[d+' 警告掩码',finite(s[k+'Mask'])?'0x'+s[k+'Mask'].toString(16):'—']];
       });
-      note=notes(s.diskSource,s.disk1Name,diskPresent(2)&&s.disk2Name)||'暂未获取磁盘读数。';
+      note=notes(driveNote(present.map(n=>'disk'+n)),s.diskSource,s.disk1Name,present.includes(2)&&s.disk2Name)||'暂未获取磁盘读数。';
       break;
+    }
     case 5:
       rows=[...listed(['down','up']),['虚拟下行',m('tunDown','KiB/s')],['虚拟上行',m('tunUp')],...listed(['ping','proxyPing']),
         ['A 抖动 / 丢失',m('jitter')+' / '+m('loss')],['B 抖动 / 丢失',m('proxyJitter')+' / '+m('proxyLoss')]];
@@ -697,7 +732,7 @@ function renderDetails(){
       note=notes(s.audio||'暂未获取默认输出设备',s.wireless,'麦克风显示默认输入设备的静音状态，应用内状态可能不同。');
       break;
   }
-  $('#detail').innerHTML=panel(rows,note);
+  updateValues($('#detail'),rows,note);
 }
 function eventName(e){
   if(e.source?.includes('WHEA'))return e.id===17?'PCIe 已纠正错误':'硬件事件';
@@ -733,25 +768,26 @@ let coreFocus=-1,coreHover=-1,coreLock=-1,coreAction=-1;
 const processorBox=$('#cores'),readCore=$('#coreRead'),followCore=$('#followCore');
 function showCore(){
   const a=model.aether;
-  processorBox.querySelector('.watched')?.classList.remove('watched');
-  readCore.hidden=!a.hasFast||!a.loads?.length;
+  setHidden(readCore,!a.hasFast||!a.loads?.length);
   if(readCore.hidden)return;
   // When the follow action receives focus or a pointer the proposed
   // logical processor stays put, even if the next sample has a new peak.
   const chosen=coreHover>=0?coreHover:coreFocus>=0?coreFocus:coreLock;
   const peak=a.loads.reduce((k,v,i)=>a.parked?.[i]!==1&&finite(v)&&(k<0||v>a.loads[k])?i:k,-1);
   const id=coreAction>=0&&coreAction<a.loads.length?coreAction:chosen>=0?chosen:peak;
-  followCore.hidden=id<0;
+  const watched=processorBox.querySelector('.watched');
+  const target=chosen>=0||coreAction>=0?processorBox.querySelector('[data-core="'+id+'"]'):null;
+  if(watched!==target){watched?.classList.remove('watched');target?.classList.add('watched')}
+  setHidden(followCore,id<0);
   const text=readCore.querySelector('span');
-  if(id<0){text.textContent='当前没有可用读数';return}
+  if(id<0){setText(text,'当前没有可用读数');return}
   const v=a.loads[id],parked=a.parked?.[id]===1;
   const locked=coreLock===id;
-  if(chosen>=0||coreAction>=0)processorBox.querySelector('[data-core="'+id+'"]')?.classList.add('watched');
-  text.textContent=(chosen<0&&peak===id?'最高　':'')+'CPU '+id+'　'+(parked?'已停放':finite(v)?num(v,0)+'%':'暂无读数');
-  followCore.dataset.target=id;
-  followCore.textContent=locked?'取消跟踪':'跟踪 CPU '+id;
-  followCore.setAttribute('aria-pressed',String(locked));
-  followCore.setAttribute('aria-label',(locked?'取消跟踪':'跟踪')+'逻辑处理器 CPU '+id);
+  setText(text,(chosen<0&&peak===id?'最高　':'')+'CPU '+id+'　'+(parked?'已停放':finite(v)?num(v,0)+'%':'暂无读数'));
+  setAttr(followCore,'data-target',id);
+  setText(followCore,locked?'取消跟踪':'跟踪 CPU '+id);
+  setAttr(followCore,'aria-pressed',locked);
+  setAttr(followCore,'aria-label',(locked?'取消跟踪':'跟踪')+' CPU '+id+'（逻辑处理器）');
 }
 function toggleCore(id){
   if(!model.aether.hasFast||!(id>=0&&id<model.aether.loads.length))return;
@@ -770,9 +806,11 @@ function coreChart(){
   const a=model.aether,s=model.sample;
   const names=a.classes||[],counts=a.loads||[];
   if(!a.hasFast||!counts.length){
-    processorBox.dataset.signature='';
-    processorBox.innerHTML='<p class="small">正在读取处理器负载</p>';
-    coreAction=coreHover=coreFocus=coreLock=-1;readCore.hidden=true;return;
+    if(processorBox.dataset.signature!=='waiting'){
+      processorBox.dataset.signature='waiting';
+      processorBox.innerHTML='<p class="small">正在读取处理器负载</p>';
+    }
+    coreAction=coreHover=coreFocus=coreLock=-1;setHidden(readCore,true);return;
   }
   const classes=[...new Set(names)].sort((a,b)=>b-a);
   const signature=names.join(',');
@@ -782,14 +820,14 @@ function coreChart(){
     processorBox.innerHTML=classes.map((value,j)=>{
       const ids=names.flatMap((v,i)=>v===value?[i]:[]);
       const mode=classes.length===1?'CPU':j===0?'P 核':j===classes.length-1?'E 核':'核心';
-      return '<div class="core-row"><span>'+mode+'</span><div class="heat" aria-label="'+mode+'逻辑处理器">'+ids.map(i=>
+      return '<div class="core-row"><span>'+mode+'</span><div class="heat" role="group" aria-label="'+mode+'逻辑处理器">'+ids.map(i=>
         '<button data-core="'+i+'" tabindex="'+(i===ids[0]?'0':'-1')+'" aria-pressed="false"></button>'
       ).join('')+'</div><strong></strong></div>';
     }).join('');
   }
   processorBox.querySelectorAll('.core-row strong').forEach((r,j)=>{
     const load=classes.length===1?s.cpu:j===0?s.pCore:j===classes.length-1?s.eCore:null;
-    r.textContent=num(load,0)+(finite(load)?'%':'');
+    setText(r,num(load,0)+(finite(load)?'%':''));
   });
   processorBox.querySelectorAll('[data-core]').forEach(el=>{
     const i=+el.dataset.core,v=counts[i],parked=a.parked?.[i]===1;
@@ -797,7 +835,7 @@ function coreChart(){
     el.classList.toggle('parked',parked);
     el.classList.toggle('unknown',!parked&&!finite(v));
     el.style.setProperty('--load',pct+'%');
-    el.setAttribute('aria-label','CPU '+i+'，'+(parked?'已停放':finite(v)?num(v,0)+'%':'缺测')+'。左右键切换，单击跟踪。');
+    setAttr(el,'aria-label','CPU '+i+'，'+(parked?'已停放':finite(v)?num(v,0)+'%':'缺测')+'。左右键切换，单击跟踪。');
   });
   showCore();
 }
@@ -822,25 +860,36 @@ processorBox.addEventListener('keydown',e=>{
   const i=e.key==='Home'?0:e.key==='End'?row.length-1:Math.min(row.length-1,Math.max(0,row.indexOf(e.target)+(e.key==='ArrowLeft'?-1:1)));
   row.forEach((el,k)=>el.tabIndex=k===i?0:-1);row[i].focus();
 });
+let alarmKey='';
 function liveHeading(){
   const s=model.sample,a=aetherOf();
   memoryReadout();
   const scene=s.sceneName||scenes[s.scene]||'正在识别';
-  $('#scene').textContent=archive?.game?'游戏回放':archive?'事件回看':paused?'定格读数':scene;
+  setText($('#scene'),archive?.game?'游戏回放':archive?'事件回看':paused?'定格读数':scene);
   const hud=model.demo?'悬浮条预览':({avoiding:'悬浮条已避让',peek:'临时查看中',hidden:'悬浮条已隐藏',
     visible:s.overlayProtected?'悬浮条可见':''})[model.overlayState];
-  $('#profileName').hidden=paused;
-  $('#profileName').textContent='布局「'+(saved.profiles[model.page]?.name||'未命名')+'」'+(hud?' · '+hud:'');
-  $('#health').hidden=!paused;
-  $('#health').textContent=(connected?'速览与调度仍为实时':'速览与调度为上次采样')+' · '+scene;
+  setHidden($('#profileName'),paused);
+  const profile=settingsStale()?'布局待同步':'布局「'+(saved.profiles[model.page]?.name||'未命名')+'」';
+  setText($('#profileName'),profile+(hud?' · '+hud:''));
+  setHidden($('#health'),!paused);
+  setText($('#health'),(connected?'速览与调度仍为实时':'速览与调度为上次采样')+' · '+scene);
   const warn=s.severity>0||s.brainAlert>0,health=$('#alarm');
-  health.hidden=!warn;
+  setHidden(health,!warn);
   const sensor=s.severity>0&&s.severity>=(s.brainAlert||0);
   const alarm=(sensor?s.warning:s.brainStatus)?.trim()||'查看预警',detail=sensor?s.detail:s.brainDetail;
   const jump=/内存|提交量|内核池/.test(alarm)?7:/温|热|CPU未更新|GPU未更新/.test(alarm)?1:
     /磁盘|硬盘|延迟|停滞|繁忙/.test(alarm)?4:/驱动负载/.test(alarm)?5:null;
   const stamp=connected?(paused?'实时　':''):'上次采样　';
   const reset=paused?(connected?'返回实时并':'退出定格并'):'';
+  // Values inside a continuing warning change every second. Announce a new
+  // condition, severity or connection state once, leaving the details readable.
+  const severity=sensor?s.severity:s.brainAlert;
+  const category=sensor?alarm:alarm.replace(/^(限速|CPU 让路|反抢占|内存保护) \d+%?$/,'$1');
+  const alert=warn?[connected,sensor,severity,category].join('|'):'';
+  if(alert!==alarmKey){
+    alarmKey=alert;
+    $('#alarmStatus').textContent=warn?stamp+alarm+(detail?'。'+detail:''):'';
+  }
   const note=warn?'<b>'+stamp+esc(alarm)+'</b><span>'+esc(detail)+'</span>'+
     (jump!==null?'<button data-alert="'+jump+'">'+reset+'看'+Object.keys(groups)[jump]+'曲线 '+icon('arrow')+'</button>':'')+
     (jump===7?'<button data-charge aria-haspopup="dialog">'+(paused?'看当前进程':'按程序看')+icon('arrow')+'</button>':''):
@@ -850,34 +899,34 @@ function liveHeading(){
     // sample cannot swallow a click between pointerdown and pointerup.
     health.dataset.note=note;
     if(warn&&health.querySelector('button')?.dataset.alert===String(jump)){
-      health.querySelector('b').textContent=stamp+alarm;
-      health.querySelector('span').textContent=detail||'';
-      health.querySelector('button').firstChild.textContent=reset+'看'+Object.keys(groups)[jump]+'曲线 ';
-      if(jump===7)health.querySelector('[data-charge]').firstChild.textContent=paused?'看当前进程':'按程序看';
+      setText(health.querySelector('b'),stamp+alarm);
+      setText(health.querySelector('span'),detail||'');
+      setText(health.querySelector('button').firstChild,reset+'看'+Object.keys(groups)[jump]+'曲线 ');
+      if(jump===7)setText(health.querySelector('[data-charge]').firstChild,paused?'看当前进程':'按程序看');
     }else health.innerHTML=note;
   }
-  $('#authority').textContent=a.paused?'暂停中':a.authority==='Active'?'自动':authorityNames[a.authority]||a.authority;
+  setText($('#authority'),a.paused?'暂停中':a.authority==='Active'?'自动':authorityNames[a.authority]||a.authority);
   const temp=packageReading(s,a.thermalStage);
-  $('#thermalLine strong').textContent=temp.value;
-  $('#thermalLine .row>span:last-child').textContent=temp.status;
-  $('#thermalLine .small').textContent=temp.source;
+  setText($('#thermalLine strong'),temp.value);
+  setText($('#thermalLine .row>span:last-child'),temp.status);
+  setText($('#thermalLine .small'),temp.source);
   renderDecision(s,a);
-  $('#playback').hidden=window.customMetricIds?!window.customMetricIds.some(id=>id.startsWith('media')):group!==2&&group!==6;
+  setHidden($('#playback'),window.customMetricIds?!window.customMetricIds.some(id=>id.startsWith('media')):group!==2&&group!==6);
   if(!$('#playback').hidden){
-    $('#mediaPid').textContent=s.mediaPresenterPid>0?'播放提交 PID '+s.mediaPresenterPid:'暂无播放提交';
-    $('#playEvidence').textContent=s.videoEvidence||(s.videoActive?'检测到视频活动':'等待解码或音频活动。');
+    setText($('#mediaPid'),s.mediaPresenterPid>0?'播放提交 PID '+s.mediaPresenterPid:'暂无播放提交');
+    setText($('#playEvidence'),s.videoEvidence||(s.videoActive?'检测到视频活动':'等待解码或音频活动。'));
     const sessions=s.activityReady?'音频会话 '+s.audioSessionCount:'会话未采集';
     const interruptions=s.audioEventsAvailable?'累计中断 '+s.audioGlitches+' 次':'中断未采集';
-    $('#audioStats').textContent=sessions+' · '+interruptions;
+    setText($('#audioStats'),sessions+' · '+interruptions);
   }
   coreChart();
   renderAetherStrip();
   window.PulseResearch?.updateVitals?.();
   window.PulseResearch?.updateProBrain?.();
-  $('#foot').textContent=model.demo?'模拟体验　/　本地合成样本 '+model.tick+' 次　/　不采集本机硬件数据　/　关闭后还原示例布局与调度设置':
+  setText($('#foot'),model.demo?'模拟体验　/　本地合成样本 '+model.tick+' 次　/　不采集本机硬件数据　/　关闭后还原示例布局与调度设置':
     ['本机采样 '+model.tick+' 次','悬浮条工作集 '+num(model.ws/1048576)+' MiB',
     '采样线程均值 '+num(model.cpuMs,2)+' ms','悬浮条第 2 代回收 '+model.gen2+' 次',
-    a.osBuild?'Windows '+(a.isWin11?'11':'10')+' · '+a.osBuild:'',model.errorText?'最近异常 '+model.errorText:''].filter(Boolean).join('     /     ');
+    a.osBuild?'Windows '+(a.isWin11?'11':'10')+' · '+a.osBuild:'',model.errorText?'最近异常 '+model.errorText:''].filter(Boolean).join('     /     '));
 }
 function gameSummary(){
   const times=series.time,index=selectedPoint();
@@ -893,7 +942,7 @@ function gameSummary(){
     if(peaks.every(k=>Math.abs(times[i]-times[k])>=5000))peaks.push(i);
     return peaks.length===3;
   });
-  const buttons=peaks.map(i=>'<button data-peak="'+i+'" class="'+(i===index?'sel':'')+'" aria-label="查看 '+clock(times[i])+' 的 P99 帧间隔">'+clock(times[i])+' · '+num(series.p99[i],2)+' ms</button>').join('');
+  const buttons=peaks.map(i=>'<button data-peak="'+i+'" class="'+(i===index?'sel':'')+'" aria-description="查看该时刻的 P99 帧间隔">'+clock(times[i])+' · '+num(series.p99[i],2)+' ms</button>').join('');
   $('#timestamp').textContent=clock(times[index],true);
   $('#caption').textContent=(archive.logged?'本地记录':archive.restored?'最近保存':'内存记录')+' · '+gameStepText()+' · 共 '+times.length+' 点'+
     (archive.skippedSingles?' · 已跳过 '+archive.skippedSingles+' 个较新的孤立采样':'');
@@ -938,6 +987,7 @@ function archiveSummary(){
   $('#caption').textContent=archive.source+'记录。曲线标在每格中点，菱形标出事件写入时间。';
 }
 
+const touchPlot=matchMedia('(pointer:coarse)');
 function draw(){
   if(!model||tab!==0)return;
   const ids=keys(),times=series.time;
@@ -951,19 +1001,19 @@ function draw(){
     tracks.dataset.sig=sig;
     $('.plot').classList.toggle('extended',ids.length>=6);
     $('.plot').style.setProperty('--rows',ids.length);
-    tracks.innerHTML=ids.map((id,i)=>'<button class="track" data-track="'+i+'" style="--tone:var(--'+tones[i]+')"><span>'+esc(label(id))+
+    tracks.innerHTML=ids.map((id,i)=>'<button class="track" data-track="'+i+'" style="--tone:var(--'+tones[i]+')"><span>'+esc(chartLabel(id))+
       '</span><strong></strong><small>'+esc(unit(id))+'</small></button>').join('');
   }
   $$('.track').forEach((b,i)=>{
     const id=ids[i],disabled=muted.has(id);
     b.classList.toggle('off',disabled);
-    b.setAttribute('aria-pressed',String(!disabled));
-    b.title=(disabled?'显示':'隐藏')+'这条趋势';
+    setAttr(b,'aria-pressed',!disabled);
+    setAttr(b,'title',(disabled?'显示':'隐藏')+'这条趋势'+(longDrive(id)?' · '+label(id):''));
     const v=sampleAt(activeSample(),id);
     const reading=readingText(id,v);
     b.classList.toggle('compact',reading.length>5||reading.length>3&&unit(id).length>3);
-    b.children[1].textContent=reading;
-    b.children[2].hidden=!finite(v);
+    setText(b.children[1],reading);
+    setHidden(b.children[2],!finite(v));
   });
   showExtremes(ids);
   if($('#pause').dataset.mode!==String(paused)||$('#pause').dataset.offline!==String(!connected)){
@@ -972,36 +1022,41 @@ function draw(){
     $('#pause').dataset.mode=String(paused);
     $('#pause').innerHTML=paused?icon('play')+(connected?'回到实时':'退出定格'):icon('pause')+'定格';
   }
-  $('#readMode').textContent=paused?(eventReplay()?'时段':archive?'回看':'定格'):!connected?'上次采样':range==='slow'?'5 秒均值':'实时';
+  setText($('#readMode'),paused?(eventReplay()?'时段':archive?'回看':'定格'):!connected?'上次采样':range==='slow'?'5 秒均值':'实时');
   const [from,to]=frameLimits();
   const outside=activeSample()!==fitPoint(activeSample());
   $('#back').disabled=activeSample()<=(outside?0:from);
-  $('#forward').disabled=activeSample()>=(outside?times.length-1:to);
+  const atEnd=activeSample()>=(outside?times.length-1:to);
+  if($('#forward').disabled!==atEnd)$('#forward').disabled=atEnd;
   $('#reference').disabled=times.length<2;
-  $('#reference').textContent=anchor===null?'两点比较':'取消比较';
-  $('#reference').setAttribute('aria-pressed',String(anchor!==null));
-  $('#compareNote').hidden=anchor===null;
+  setText($('#reference'),anchor===null?'两点比较':'取消比较');
+  setAttr($('#reference'),'aria-pressed',anchor!==null);
+  setHidden($('#compareNote'),anchor===null);
   $('#pause').disabled=!times.length;
-  $('#saveChart').disabled=$('#exportCsv').disabled=!times.length;
-  $('#eventReference').hidden=!eventReplay();
+  $('#saveChart').disabled=$('#exportCsv').disabled=$('#showSamples').disabled=!times.length;
+  setHidden($('#eventReference'),!eventReplay());
   $('.recorder').classList.toggle('event-mode',eventReplay());
   $('#timestamp').removeAttribute('title');
-  $('#timestamp').textContent=times.length?clock(times[activeSample()]):'等待采样';
-  $('#caption').textContent=paused?'方向键逐点移动，Esc '+(connected?'回到实时':'退出定格'):'单击定格，Shift 拖动选区';
-  $('#archiveNote').hidden=!archive;
+  setText($('#timestamp'),times.length?clock(times[activeSample()]):'等待采样');
+  setHidden($('#archiveNote'),!archive);
   if(archive?.game)gameSummary();
   else if(archive)archiveSummary();
-  if(anchor!==null)$('#caption').textContent='选择 B 点，点上方时间交换 A、B。';
+  let caption=archive?$('#caption').textContent:
+    touchPlot.matches?(paused?'点左右箭头逐次移动，或拖动曲线选点':'轻点曲线定格，点「两点比较」标记起点'):
+    paused?'方向键逐点移动，Esc '+(connected?'回到实时':'退出定格'):'单击定格，Shift 拖动选区';
+  if(anchor!==null)caption='选择 B 点，点上方时间交换 A、B。';
+  const mapping=driveNote(ids);
+  setText($('#caption'),caption+(mapping?'　'+mapping:''));
   const showFrames=ids.some(k=>model.frameFields.includes(k)||k.startsWith('media'));
   const frameHelp=showFrames?(!paused&&frameSourceLimited()?'帧采集受限。':'')+frameNote:'';
-  $('#axis').textContent=(stepMs()===5000&&!archive?'每 5 秒取均值。':'')+
+  setText($('#axis'),(stepMs()===5000&&!archive?'每 5 秒取均值。':'')+
     (localAxis?'纵轴已放大，请看右侧上下限。':'')+
-    (frameHelp||(localAxis?'':ids.includes('commit')?'虚线标出提交量 95%，缺测处断开。':'各行刻度独立，缺测处断开。'));
+    (frameHelp||(localAxis?'':ids.includes('commit')?'虚线标出提交量 95%，缺测处断开。':'各行刻度独立，缺测处断开。')));
   const scale=$('#scale');
   scale.disabled=!!archive||switching;
   const option=scale.selectedOptions[0];
   if(!option.dataset.base)option.dataset.base=option.text;
-  option.text=archive?(archive.game?'游戏 · '+(archive.cadence?num(archive.cadence/1000,2)+' 秒':'单点'):'事件 · 10 秒'):option.dataset.base;
+  setText(option,archive?(archive.game?'游戏 · '+(archive.cadence?num(archive.cadence/1000,2)+' 秒':'单点'):'事件 · 10 秒'):option.dataset.base);
   showInterval();showRoomMarks();showWindowSummary();chart();details();eventList();
   if(geometry&&geometry.ids.join(',')===ids.join(','))readChannels(activeSample());
 }
@@ -1010,7 +1065,9 @@ async function requestReplay(command){
   const ticket=++replaySerial;
   try{
     const run=await api(command);
-    return ticket===replaySerial&&tab===0&&!switching?run:null;
+    // A newer dialog already describes the current selection. Never replace
+    // the trace behind it or reverse the meaning of its pause/resume action.
+    return ticket===replaySerial&&tab===0&&!switching&&!$('dialog[open]')?run:null;
   }catch(e){if(ticket===replaySerial)throw e;return null}
 }
 async function replayGame(){
@@ -1055,13 +1112,293 @@ async function replayEvent(index){
   }else selectPoint(local,true);
   focusChart();
 }
+const preciseClock=(t,date=false)=>clock(t,date)+'.'+String(new Date(t).getMilliseconds()).padStart(3,'0');
+// The monitoring and rule trial tables share keyboard and paging behavior,
+// never the source data. Row positions are relative to the current filter.
+function pagedSamples(prefix,rowHtml,layoutColumns,focusColumn){
+  const element=name=>$('#'+prefix+name),table=element('Table'),scroll=element('Scroll'),dialog=table.closest('dialog');
+  const body=table.tBodies[0],pages=element('Page'),back=element('Back'),forward=element('Forward'),size=20;
+  let rows=[],aligned=0;
+  function alignRow(){
+    const target=body.querySelector('button[tabindex="0"]')?.closest('tr'),head=table.tHead.offsetHeight;
+    const room=scroll.clientHeight-head;
+    const inset=target&&room>=target.offsetHeight*2?(room-target.offsetHeight)/2:0;
+    scroll.scrollTop=target?target.offsetTop-head-inset:0;
+    aligned=scroll.scrollTop;
+  }
+  function showPage(n,focus=n*size){
+    const count=rows.length,first=n*size,end=Math.min(count,first+size);
+    const pressed=document.activeElement;
+    pages.value=String(n);
+    back.disabled=n===0;forward.disabled=end===count;
+    pages.parentElement.hidden=count<=size;
+    if((pressed===back||pressed===forward)&&pressed.disabled)pages.focus({preventScroll:true});
+    element('Count').textContent=(count?'第 '+(first+1)+'–'+end+' / ':'共 ')+count+' 条';
+    table.setAttribute('aria-rowcount',String(count+1));
+    body.innerHTML=rows.slice(first,end).map((r,j)=>rowHtml(r,first+j,focus)).join('');
+    layoutColumns?.();
+    alignRow();
+  }
+  pages.onchange=()=>showPage(+pages.value);
+  back.onclick=()=>showPage(+pages.value-1);
+  forward.onclick=()=>showPage(+pages.value+1);
+  table.addEventListener('focusin',e=>{
+    const button=e.target,row=button.hasAttribute('data-position');
+    if(row){
+      const previous=body.querySelector('button[tabindex="0"]');
+      if(previous)previous.tabIndex=-1;
+      button.tabIndex=0;
+    }
+    // Browser tab navigation can stop as soon as one pixel of a button is
+    // visible, or put it behind a sticky cell. Reveal the full target.
+    requestAnimationFrame(()=>{
+      if(!dialog.open||document.activeElement!==button||!button.matches(':focus-visible'))return;
+      const frame=scroll.getBoundingClientRect(),pinned=table.tHead.rows[0].cells[0].getBoundingClientRect();
+      const rect=button.getBoundingClientRect();
+      if(row){
+        if(rect.top<pinned.bottom+2)scroll.scrollTop+=Math.floor(rect.top-pinned.bottom-2);
+        else if(rect.bottom>frame.top+scroll.clientHeight-2)scroll.scrollTop+=Math.ceil(rect.bottom-frame.top-scroll.clientHeight+2);
+        if(!focusColumn&&rect.left<frame.left)scroll.scrollLeft=0;
+      }else focusColumn?.(button.closest('th').cellIndex-1);
+      const bounds=dialog.getBoundingClientRect(),current=button.getBoundingClientRect();
+      if(current.top<bounds.top||current.bottom>bounds.bottom)scroll.scrollIntoView({block:'nearest'});
+    });
+  });
+  body.onkeydown=e=>{
+    if(e.isComposing||e.ctrlKey||e.altKey||e.metaKey)return;
+    const current=+e.target.dataset.position;
+    const next={ArrowUp:current-1,ArrowDown:current+1,PageUp:current-size,PageDown:current+size,Home:0,End:rows.length-1}[e.key];
+    if(!Number.isInteger(next))return;
+    e.preventDefault();
+    const position=Math.max(0,Math.min(next,rows.length-1)),page=Math.floor(position/size);
+    if(page!==+pages.value)showPage(page,position);
+    body.querySelector('[data-position="'+position+'"]').focus({preventScroll:true});
+  };
+  return {
+    show(items,target){
+      rows=items;
+      const total=Math.ceil(rows.length/size);
+      pages.innerHTML=Array.from({length:total},(_,i)=>'<option value="'+i+'">'+(i+1)+' / '+total+'</option>').join('');
+      showPage(Math.floor(target/size),target);
+    },
+    resize(){
+      // Keep the target visible when rows grow, but respect a manual pan.
+      const keep=body.contains(document.activeElement)||Math.abs(aligned-scroll.scrollTop)<1;
+      layoutColumns();
+      if(keep)alignRow();
+    },
+    clear(){rows=[];body.replaceChildren();pages.replaceChildren()}
+  };
+}
+// Rows belong to the chart at the moment the dialog opened. Never rebuild
+// them on a live tick or treat wall-clock time as a unique ring identifier.
+const openSamples=(()=>{
+  const dialog=$('#sampleInspector'),table=$('#sampleTable'),scroll=$('#sampleScroll');
+  const scope=$('#sampleScope'),filter=$('#sampleFilter'),pager=pagedSamples('sample',rowHtml,layoutColumns,focusColumn);
+  const columns=$('#sampleColumns'),prev=$('#samplePrevCol'),next=$('#sampleNextCol');
+  let view=null,resizeFrame=0;
+  // Navigation is indexed by the first visible non-time column. Keep this
+  // index across page changes even if a new set of numbers has other widths.
+  function showColumns(index,pan=true,announce=false){
+    if(!view?.step)return;
+    const {step,slots,total}=view;
+    const first=Math.max(0,Math.min(total-slots,index)),end=first+slots;
+    if(pan)scroll.scrollLeft=first*step;
+    if(!pan&&first===view.first)return;
+    view.first=first;
+    const range=(first+1)+(slots>1?'–'+end:'');
+    $('#sampleColumnsShown').textContent=range+' / '+total+' 列';
+    for(const [b,edge] of [[prev,first===0],[next,end===total]]){
+      b.setAttribute('aria-disabled',String(edge));
+      b.tabIndex=edge?-1:0;
+    }
+    if(announce){
+      const cells=Array.from(table.tHead.rows[0].cells).slice(first+1,end+1);
+      $('#sampleColumnRead').textContent='第 '+range+' 列，共 '+total+' 列。'+cells.map(c=>c.textContent).join('、');
+    }
+  }
+  function focusColumn(i){
+    if(!view?.step||i<0)return;
+    if(i<view.first)showColumns(i);
+    else if(i>=view.first+view.slots)showColumns(i-view.slots+1);
+  }
+  function layoutColumns(){
+    if(!dialog.open||!view)return;
+    const width=scroll.clientWidth,total=table.tHead.rows[0].cells.length-1;
+    const font=parseFloat(getComputedStyle(table).fontSize);
+    const active=document.activeElement;
+    delete table.dataset.paged;
+    scroll.style.removeProperty('--sample-pin');
+    view.step=0;
+    // Leave natural widths intact on roomy screens. If the table overflows,
+    // allocate whole columns in the space remaining beside the sticky time.
+    if(total&&table.offsetWidth>width+1){
+      const pin=Math.min(Math.round(font*8.6),Math.floor(width*.47));
+      const slots=Math.max(1,Math.min(total,Math.floor((width-pin)/(font*10.8))));
+      const step=(width-pin)/slots;
+      scroll.style.setProperty('--sample-pin',pin+'px');
+      table.style.setProperty('--sample-width',(pin+step*total)+'px');
+      table.dataset.paged='';
+      if(slots<total)Object.assign(view,{step,slots,total});
+    }
+    if(!view.step&&columns.contains(active))scroll.focus({preventScroll:true});
+    columns.hidden=!view.step;
+    scroll.setAttribute('aria-describedby',view.step?'sampleGuide sampleColumnHint':'sampleGuide');
+    showColumns(view.first);
+    if(table.tHead.contains(active))focusColumn(active.closest('th').cellIndex-1);
+    view.width=width;view.height=scroll.clientHeight;view.tableWidth=table.offsetWidth;view.font=font;
+  }
+  const columnResize=new ResizeObserver(()=>{
+    if(!view||!dialog.open||resizeFrame)return;
+    resizeFrame=requestAnimationFrame(()=>{
+      resizeFrame=0;
+      if(view&&dialog.open&&(view.width!==scroll.clientWidth||view.height!==scroll.clientHeight||
+        view.tableWidth!==table.offsetWidth||view.font!==parseFloat(getComputedStyle(table).fontSize)))pager.resize();
+    });
+  });
+  scroll.addEventListener('scroll',()=>{
+    if(view?.step)showColumns(Math.round(scroll.scrollLeft/view.step),false);
+  },{passive:true});
+  prev.onclick=next.onclick=e=>{
+    const button=e.currentTarget;
+    if(button.getAttribute('aria-disabled')!=='true')showColumns(view.first+(button===prev?-1:1),true,true);
+  };
+  columns.onkeydown=scroll.onkeydown=e=>{
+    if(!view?.step||e.isComposing||e.ctrlKey||e.metaKey||e.altKey||e.shiftKey||!['ArrowLeft','ArrowRight'].includes(e.key))return;
+    e.preventDefault();
+    const delta=e.key==='ArrowLeft'?-1:1,cell=e.target.closest('thead th');
+    if(!cell){showColumns(view.first+delta,true,true);return}
+    const target=table.tHead.rows[0].cells[cell.cellIndex+delta];
+    if(!target)return;
+    focusColumn(target.cellIndex-1);
+    (target.querySelector('button')||target).focus({preventScroll:true});
+  };
+  function cellNote(id,i){
+    const at=eventReplay()?rowClock(id,i)||(id==='commit'&&finite(series.commitStamp?.[i])?preciseClock(series.commitStamp[i]):''):'';
+    const power=id==='cpuPower'?cpuPowerNote(series.cpuPower[i],series.cpuPowerSource?.[i],series.cpuPowerStamp?.[i],series.cpuPowerWindowMs?.[i],true):
+      id==='gpuPower'&&series.gpuPowerStamp?.[i]>0?'传感器 '+preciseClock(series.gpuPowerStamp[i]):'';
+    return at&&power?'记录 '+at+' · '+power:at||power;
+  }
+  function signalDelta({last,mask}){
+    const diff=last^mask,parts=[];
+    if(diff&7)parts.push(previousDecision[last&7]+' → '+previousDecision[mask&7]);
+    const scene=v=>signalScenes[(v>>18)&7]||'场景未记录';
+    if(diff&(7<<18))parts.push(scene(last)+' → '+scene(mask));
+    const changed=v=>signalFlags.filter(([bit])=>v&(1<<bit)).map(([,name])=>name).join('、');
+    const added=changed(diff&mask),removed=changed(diff&last);
+    if(added)parts.push('新增标记 '+added);
+    if(removed)parts.push('不再标记 '+removed);
+    return parts.join(' · ');
+  }
+  function rowInfo(t,i,ids){
+    const mask=series.signals?.[i],last=series.signals?.[i-1],valid=signalValid(mask);
+    const gap=i>0?hasGap(i):valid&&!!(mask&(1<<21));
+    const change=!gap&&valid&&signalValid(last)&&last!==mask;
+    const values=ids.map(id=>sampleAt(i,id));
+    const notes=ids.map((id,j)=>finite(values[j])?cellNote(id,i):'');
+    const marker=anchor===null?(i===selectedPoint()?'已选':''):
+      [i===anchor?'A':'',i===activeSample()?'B':''].filter(Boolean).join('、');
+    const signal=valid?signalLabels(mask).join(' · '):'未记录';
+    const at=eventReplay()&&finite(series.commitStamp?.[i])?preciseClock(series.commitStamp[i]):'';
+    const more=valid?[at,document.documentElement.dataset.pro==='true'?signalHex(mask):''].filter(Boolean).join(' · '):'';
+    return {i,t,gap,change,marker,values,notes,missing:values.some(v=>!finite(v)),signal,more,mask,last};
+  }
+  function rowHtml(row,position,focus){
+    const {i,t,marker,gap,values,notes}=row;
+    const stamp=view.event?t-5000:t,when=view.event||view.slow?clock(stamp):preciseClock(stamp).replace('.','<wbr>.');
+    const day=view.crossDate?'<small>'+clock(stamp,true).slice(0,5)+'</small>':'';
+    const point='<button type="button" data-sample="'+i+'" data-position="'+position+'" tabindex="'+(position===focus?0:-1)+
+      '" title="'+view.action+'"><time>'+day+when+'</time>'+(marker?'<b>'+marker+'</b>':'')+'</button>';
+    const cells=values.map((v,j)=>finite(v)?'<td>'+v+(notes[j]?'<small>'+esc(notes[j])+'</small>':'')+'</td>':
+      '<td><span aria-hidden="true">—</span><span class="sr-only">缺测</span></td>');
+    const change=filter.value==='change'?'<small>'+esc(signalDelta(row))+'</small>':'';
+    const status=view.signals?'<td class="sample-signal">'+esc(row.signal)+change+(row.more?'<small>'+esc(row.more)+'</small>':'')+'</td>':'';
+    return '<tr aria-rowindex="'+(position+2)+'"'+(marker?' data-marker="'+marker+'"':'')+'><th scope="row">'+point+
+      (gap?'<small class="sample-note">采样中断</small>':'')+'</th>'+cells.join('')+status+'</tr>';
+  }
+  function refresh(keepPosition){
+    const [lo,hi]=scope.value==='selection'?view.selection:view.window;
+    const start=view.all[lo].t-(view.event?5000:0),end=view.all[hi].t+(view.event||view.slow?5000:0);
+    view.crossDate=new Date(start).toDateString()!==new Date(end).toDateString();
+    $('#sampleRange').textContent=(scope.hidden?'可见窗口 · ':'')+clock(start,true)+' – '+clock(end,view.crossDate);
+    const {sort,dir}=view;
+    // Missing values come last in both directions. Preserve the original
+    // sample identity and gap flags through sorting and filtering.
+    const mode=filter.value;
+    view.rows=view.all.slice(lo,hi+1).filter(r=>mode==='all'||r[mode]&&(mode!=='change'||r.i>lo)).sort((a,b)=>{
+      const x=sort<0?a.t:a.values[sort],y=sort<0?b.t:b.values[sort];
+      return finite(x)&&finite(y)?(x-y)*dir:Number(finite(y))-Number(finite(x));
+    });
+    for(const b of table.querySelectorAll('[data-sort]')){
+      const sorted=+b.dataset.sort===sort;
+      if(sorted)b.parentElement.setAttribute('aria-sort',dir===1?'ascending':'descending');
+      else b.parentElement.removeAttribute('aria-sort');
+      b.lastElementChild.innerHTML=icon(sorted?(dir===1?'up':'down'):'sort',14);
+      b.title=[view.fullNames[+b.dataset.sort],sorted&&dir===1?'降序排列':'升序排列'].filter(Boolean).join(' · ');
+    }
+    $('#sampleEmpty').hidden=view.rows.length>0;
+    const target=keepPosition?Math.max(0,view.rows.findIndex(r=>r.i===view.point)):0;
+    pager.show(view.rows,target);
+  }
+  function open(){
+    if(tab!==0||!model||$('dialog[open]'))return;
+    if(switching)return toast('正在切换时间范围，稍后再试');
+    if(!series.time.length)return toast('等待第一条采样后再打开数据表');
+    const ids=keys().filter(id=>!muted.has(id)),point=activeSample();
+    const event=eventReplay(),slow=!archive&&range==='slow',signals=signalAvailable(0,series.time.length-1);
+    const selection=anchor===null?null:[Math.min(anchor,point),Math.max(anchor,point)];
+    const action=selection?'把 B 移到此处':'在曲线中定格此处';
+    view={window:frameLimits(),selection,point,signals,event,slow,action,first:0,sort:-1,dir:paused?1:-1,fullNames:ids.map(label),
+      serial:replaySerial,archive,range,snapshot:paused?null:capturePlot(),all:series.time.map((t,i)=>rowInfo(t,i,ids))};
+    const source=PulseResearch.sampleSource().name;
+    $('#sampleSource').textContent=source.replace('实时缓存',paused?'定格':connected?'打开时的快照':'断开前的快照')+' · '+ids.length+' 项';
+    scope.hidden=!selection;scope.value=selection?'selection':'window';
+    filter.value='all';filter.querySelector('[value="change"]').disabled=!signals;
+    const names=[event||slow?'时段起点':'采样时间',...ids.map(id=>chartLabel(id)+(unit(id)?' ('+unit(id)+')':''))];
+    table.tHead.innerHTML='<tr aria-rowindex="1">'+names.map((name,i)=>'<th scope="col"><button type="button" data-sort="'+(i-1)+
+      '"><span>'+esc(name)+'</span><i aria-hidden="true"></i></button></th>').join('')+
+      (signals?'<th scope="col" class="sample-signal" tabindex="-1">场景与状态</th>':'')+'</tr>';
+    const note=event?'各项取 10 秒内末次有效值，数值下方为记录时间。':slow?'场景和调度取末次，标记保留 5 秒内出现过的状态。':'';
+    $('#sampleGuide').textContent=driveNote(ids)+note+'横线表示缺测。点列名排序，点时间'+(selection?'移动 B 点':'在图中定格')+'。键盘可用 ↑↓ 选行，Enter 定位。';
+    $('#sampleError').hidden=true;
+    dialog.showModal();dialog.scrollTop=scroll.scrollLeft=0;
+    refresh(true);
+    columnResize.observe(scroll);columnResize.observe(table);
+  }
+  $('#showSamples').onclick=open;
+  scope.onchange=filter.onchange=()=>refresh(true);
+  table.onclick=e=>{
+    const b=e.target.closest('button');
+    if(!b)return;
+    if(b.hasAttribute('data-sort')){
+      const column=+b.dataset.sort;
+      view.dir=column===view.sort?-view.dir:1;
+      view.sort=column;refresh(false);return;
+    }
+    // A pending replay can complete after the dialog opens. Do not move
+    // its cursor using the old recording's row index.
+    if(switching||tab!==0||view.serial!==replaySerial||view.archive!==archive||view.range!==range){
+      $('#sampleError').textContent='曲线来源已变化，请重新打开数据表。';
+      $('#sampleError').hidden=false;return;
+    }
+    const snapshot=view.snapshot;
+    dialog.close();selectPoint(+b.dataset.sample,true,snapshot);focusChart();
+  };
+  dialog.addEventListener('close',()=>{
+    if(dialog.open)return;
+    columnResize.disconnect();cancelAnimationFrame(resizeFrame);resizeFrame=0;
+    columns.hidden=true;$('#sampleColumnRead').textContent='';
+    view=null;pager.clear();table.tHead.replaceChildren();
+  });
+  return open;
+})();
 const traceCanvas=$('#chart');
 // Keep both the selected curve and its controls in reach. Scrolling to
 // the group headings alone can leave every curve outside a short viewport.
 function focusChart(){
   const rect=traceCanvas.getBoundingClientRect(),bar=$('header');
-  const top=Math.max(getComputedStyle(bar).position==='sticky'?bar.getBoundingClientRect().bottom:0,
-    $('#notices').getBoundingClientRect().bottom)+10;
+  const top=(getComputedStyle(bar).position==='sticky'?bar.getBoundingClientRect().bottom:0)+
+    $('#notices').offsetHeight+10;
   const bottom=innerHeight-($('.save-actions.dirty')?.offsetHeight||0)-10;
   if(rect.top<top||rect.top>top+(bottom-top)*.46||rect.bottom>bottom){
     const groupTop=$('.selectors').getBoundingClientRect().top;
@@ -1162,14 +1499,15 @@ traceCanvas.addEventListener('wheel',e=>{
   wheelGesture={time:series.time[pivot],serial:replaySerial,bounds:measureBounds,x,at:e.timeStamp,pivot};
 },{passive:false});
 traceCanvas.addEventListener('keydown',e=>{
+  if(e.isComposing||e.keyCode===229||e.altKey||e.ctrlKey||e.metaKey||switching)return;
   if(e.key===' '){e.preventDefault();if(!e.repeat)pause(!paused)}
   if(e.key==='Home'||e.key==='End'){e.preventDefault();selectPoint(e.key==='Home'?0:series.time.length-1)}
 });
 document.addEventListener('keydown',e=>{
   // Pause, group and event buttons can own focus while a point is pinned.
   if(tab!==0||!model||(!paused&&e.target!==$('#chart'))||e.defaultPrevented||
-     e.altKey||e.ctrlKey||e.metaKey||e.isComposing||$('dialog[open]')||switching||
-     e.target.closest('input,select,textarea,[contenteditable]'))return;
+     e.altKey||e.ctrlKey||e.metaKey||e.isComposing||e.keyCode===229||$('dialog[open]')||switching||
+     e.target===document||e.target.closest('input,select,textarea,[contenteditable]'))return;
   if(e.key==='Escape'){
     e.preventDefault();
     const disappears=e.target.closest('#interval,#archiveNote,#eventReference,#magnify,#compareNote');

@@ -6,6 +6,7 @@ internal static partial class Regression
     static bool eq(double a,double b)=> Math.Abs(a-b)<1e-5;
     public static string[] Run() {
         output.Clear();
+        StudioViewChecks();
         FeedbackChecks();
         DesktopPackets();
         RuleReplayChecks();

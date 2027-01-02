@@ -239,7 +239,7 @@ static unsafe partial class Shell
         string lost = ThermalReadout(true, heat);
         Check(lost.Contains("只读") && !lost.Contains("°C") && !lost.Contains("G0"),
             "a missing package never becomes zero degrees or grade zero");
-        foreach (float scale in new[] { 1f, 1.25f, 1.5f, 2f })
+        foreach (float scale in new[] { 1f, 1.25f, 1.5f, 1.75f, 2f })
         {
             string mode = $"readout {scale * 100:0}%";
             int X(int id) => frame.Slots[id].X + frame.Slots[id].Width / 2;
@@ -280,14 +280,14 @@ static unsafe partial class Shell
                 SendMessageW(panel, 0x20A, control ? w | 8 : w, 0);
                 Flush();
             }
-            void Push(int i, bool changed = false, bool expired = false)
+            void Push(int i, bool changed = false, bool expired = false, string noFrames = null)
             {
                 var sample = new Sample
                 {
-                    Time = start + 1000L * i, Cpu = i % 100, Gpu = 100, Memory = 75, ForegroundFrames = true,
+                    Time = start + 1000L * i, Cpu = i % 100, Gpu = 100, Memory = 75, ForegroundFrames = noFrames == null,
                     VramUsed = 6, VramTotal = i == 59 ? double.NaN : 12,
-                    FrameCount = 60, FrameTimingExpired=expired, ForegroundPid = changed ? 92 : 91, FrameEpoch = changed ? 502u : 501u,
-                    FrameChain = changed ? 4u : 3u, FrameSource = changed ? "切换后" : "取样时", Backend = "DXGI",
+                    FrameCount = noFrames == null ? 60 : 0, FrameTimingExpired=expired, ForegroundPid = changed ? 92 : 91, FrameEpoch = changed ? 502u : 501u,
+                    FrameChain = changed ? 4u : 3u, FrameSource = changed ? "切换后" : "取样时", Backend = noFrames ?? "DXGI",
                     Fps = i == 41 ? 26 : 60, P99 = i == 41 ? 42 : 17, Low = i == 41 ? 13.4 : 52,
                     BrainStatus = "温控只读", Authority = "Active", RuleFlags = 1,
                     LearningTarget = "fixture.exe", LearningTargetId = "301ffcb3ab5940078d2e4c6d4f14d0ab",
@@ -357,6 +357,24 @@ static unsafe partial class Shell
             Check(drawer.Cursor == 15 && drawer.History[15] == 15, mode + " a two-step wheel message advances by two grid cells");
             ProbeWheel(-7200); ProbeWheel(7200);
             Check(drawer.Held && drawer.Cursor == 0 && drawer.Tab == HudBlade.Metric, mode + " a fast held wheel clamps at the edges");
+            var resume = ScopeLayout.ResumeButton;
+            float resumeX = resume.X + resume.W / 2, resumeY = resume.Y + resume.H / 2;
+            PointTo(resumeX, resumeY);
+            Check(drawer.Hover == HudBlade.Resume && drawer.Held && drawer.Cursor == 0,
+                mode + " hovering the clock previews resume without moving a frozen second");
+            SendMessageW(panel, 0x201, 1, Pos(Px(resumeX), Px(resumeY)));
+            SendMessageW(panel, 0x202, 0, Pos(Px(215), Px(26))); Flush();
+            Check(drawer.Held && drawer.Cursor == 0 && drawer.Tab == HudBlade.Metric && GetCapture() == 0,
+                mode + " releasing a clock press on another button does not resume or change tabs");
+            TapArea(resume);
+            Check(!drawer.Held && drawer.Cursor == -1 && ScopeLayout.Hit(drawer, resumeX, resumeY) < 0 &&
+                App.Config.Revision == revision && App.Feedback == feedbackBefore && App.Exempt == exemptBefore,
+                mode + " frozen clock resumes the metric without a setting or scheduling action");
+            TapArea(resume);
+            Check(!drawer.Held && drawer.Tab == HudBlade.Metric, mode + " a live clock is inert");
+            PointTo(ScopeLayout.Position(41), 97);
+            Click(panel, Px(ScopeLayout.Position(41)), Px(97)); Flush();
+            Check(drawer.Held && drawer.Cursor == 41, mode + " the metric can freeze again after a clock resume");
             Click(panel, Px(353), Px(26)); Flush();
             Check(drawer.Tab == HudBlade.Pacing && drawer.Cursor == -1 && drawer.CanInspect, mode + " tab resets the probe");
             TapArea(ScopeLayout.PeakButton);
@@ -408,6 +426,12 @@ static unsafe partial class Shell
                 mode + " peak shortcut binds to the samples visible at mouse-down");
             TapArea(ScopeLayout.PeakButton);
             Check(!drawer.Held && drawer.Times[59] == start + 135000, mode + " live shortcut picks up a racing sample");
+            TapArea(ScopeLayout.PeakButton);
+            Scrub(59, 41, 175);
+            TapArea(resume);
+            Check(drawer.Tab == HudBlade.Pacing && !drawer.Held && drawer.Cursor == -1 &&
+                drawer.Times[59] == start + 135000 && App.Feedback == reports && App.Exempt == exemptBefore,
+                mode + " frozen clock also resumes both traces from a non-peak second");
             PointTo(62, 323);
             Check(!drawer.Held && drawer.Hint.Contains("刚才 15 秒") && !drawer.Hint.Contains("定格") &&
                 App.Feedback == reports, mode + " leaving the held view restores the ordinary feedback hint");
@@ -519,7 +543,7 @@ static unsafe partial class Shell
             Push(143, true, true); Notify(); Flush();
             Click(BarWindow, X(1), 15); Flush();
             Check(drawer.Tab == HudBlade.Pacing && frame.Slots[1].Value == "—" && frame.Slots[1].Count == 0 &&
-                !drawer.CanInspect && drawer.Fps == "—" && drawer.P99 == "—" && drawer.Source.Contains("过期"),
+                drawer.FramesUnavailable && !drawer.CanInspect && drawer.Fps == "—" && drawer.P99 == "—" && drawer.Source.Contains("过期"),
                 mode + " a stale foreground reading is cleared from the bar and the pacing drawer");
             Middle(1, 1);
             Check(drawer.Tab == HudBlade.Metric && drawer.Value == "—" && drawer.Details.Length == 1 &&
@@ -528,6 +552,18 @@ static unsafe partial class Shell
             Push(144, true); Notify(); Flush();
             Check(drawer.CanInspect && drawer.Value.Contains("60") && float.IsNaN(drawer.History[^2]),
                 mode + " fresh FPS restores the metric with a gap at the expired second");
+            Push(145, true, noFrames: "ETW 受限 (5)"); Notify(); Flush();
+            Click(panel, Px(353), Px(26)); Flush();
+            Check(drawer.FramesUnavailable && !drawer.CanInspect && drawer.Source == "前台帧采集受限" &&
+                !drawer.Source.Contains("切换后") && ScopeLayout.Hit(drawer, 420, 284) < 0,
+                mode + " capture restriction requires explicit backend evidence and has no hidden peak action");
+            Push(146, true, noFrames: "DXGI / D3D9"); Notify(); Flush();
+            Check(drawer.FramesUnavailable && drawer.Source == "前台画面缺测",
+                mode + " an idle foreground is not described as a permission problem");
+            Push(147, true); Notify(); Flush();
+            Check(!drawer.FramesUnavailable && drawer.CanInspect && drawer.Source.Contains("切换后") &&
+                drawer.Fps == "60" && App.Config.Revision == revision,
+                mode + " valid submissions automatically replace the empty view");
             Click(panel, Px(488), Px(26)); Flush();
             App.Suppressed = true; Notify(); Flush();
             long draws = Draws;

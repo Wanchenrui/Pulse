@@ -296,7 +296,7 @@ internal static class RenderProbe
             drawer.Times[i]=new DateTimeOffset(2026,12,20,14,8,25,TimeZoneInfo.Local.GetUtcOffset(new DateTime(2026,12,20))).ToUnixTimeMilliseconds()-(59-i)*1000L;
         }
         foreach(string key in Themes)
-        foreach(float scale in new[]{1f,1.25f,1.5f,2f})
+        foreach(float scale in new[]{1f,1.25f,1.5f,1.75f,2f})
         foreach(int tab in new[]{-1,0,1,2,3})
         {
             bool pill = tab == -1;
@@ -341,10 +341,13 @@ internal static class RenderProbe
                 }
             }
         }
-        Console.WriteLine("PASS pill, four native drawer tabs, three themes, four DPI levels, both graphics tiers");
+        Console.WriteLine("PASS pill, four native drawer tabs, three themes, five DPI levels, both graphics tiers");
         using var bitmap = new BitmapPainter(0);
         foreach (WidgetPainter painter in new WidgetPainter[]{lite, gpu, bitmap})
+        {
             SweepDrawer(painter, drawer);
+            ScopePixels.Run(painter);
+        }
         ProbeJumps(drawer);
     }
 
@@ -385,9 +388,21 @@ internal static class RenderProbe
             "an untimed maximum is not selectable");
         f.Notice="确认";
         Check(ScopeLayout.Hit(f, 400, 282) < 0, "a note covering the jump prevents a click through it");
+        var clock = ScopeLayout.ResumeButton;
+        float x = clock.X + clock.W / 2, y = clock.Y + clock.H / 2;
+        Check(ScopeLayout.Hit(f, x, y) < 0, "live time is display-only");
+        f.Held=true; f.Cursor=41;
+        Check(ScopeLayout.Hit(f, x, y) == HudBlade.Resume && HudBlade.Hit(x, y, true) < 0 &&
+            ScopeLayout.Hit(f, clock.X - .1f, y) < 0 && ScopeLayout.Hit(f, clock.X + clock.W, y) < 0 &&
+            ScopeLayout.Hit(f, x, clock.Y - .1f) < 0 && ScopeLayout.Hit(f, x, clock.Y + clock.H) < 0,
+            "only the visible clock area resumes and it does not overlap any other action");
+        string end = f.Clock;
+        f.Clock="";
+        Check(ScopeLayout.Hit(f, x, y) < 0, "a hidden clock cannot resume a trace");
+        f.Clock=end;
         f.Notice=""; f.Offline=true;
-        Check(ScopeLayout.Hit(f, 400, 282) < 0 && ScopeLayout.Hit(f, 200, 88) < 0,
-            "an offline history cannot be inspected or jumped to");
+        Check(ScopeLayout.Hit(f, 400, 282) < 0 && ScopeLayout.Hit(f, 200, 88) < 0 && ScopeLayout.Hit(f,x,y) < 0,
+            "an offline history cannot be inspected, jumped to or resumed");
         ProbeCoreMap(f);
     }
 
@@ -396,7 +411,7 @@ internal static class RenderProbe
         Span<int> ids = stackalloc int[64];
         f.Tab=HudBlade.Cpu; f.Offline=false; f.CanInspect=false;
         foreach(int classes in new[]{1,2,3})
-        foreach(float scale in new[]{1f,1.25f,1.5f,2f})
+        foreach(float scale in new[]{1f,1.25f,1.5f,1.75f,2f})
         for(int n=1;n<=64;n++)
         {
             f.CoreCount=n;
@@ -413,7 +428,7 @@ internal static class RenderProbe
                     throw new InvalidOperationException("Core and chart hit areas disagree");
             }
         }
-        Console.WriteLine("PASS all 1-64 processor maps, one to three efficiency classes and four DPI levels");
+        Console.WriteLine("PASS all 1-64 processor maps, one to three efficiency classes and five DPI levels");
     }
 
     static int Main(string[] args)
